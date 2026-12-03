@@ -6815,10 +6815,15 @@ const fmtD=d=>{const p=d.split('-');return ['Jan','Feb','Mar','Apr','May','Jun',
 document.getElementById('dt').textContent=new Date(TODAY+'T12:00:00').toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'});
 const NW=l=>l.stage==='new'||l.stage==='nocontact';const SNm=Object.fromEntries(D.stages||[]);
 function group(){return {miss:items.filter(l=>l.type==='call'&&l.answered===0&&NW(l)),late:items.filter(l=>!NW(l)&&l.follow_up_date&&l.follow_up_date<TODAY),due:items.filter(l=>!NW(l)&&l.follow_up_date===TODAY),nw:items.filter(l=>NW(l)&&!(l.type==='call'&&l.answered===0))}}
+// a Meta lead's message starts with "form name: ... · ad name: ... · offer: ...": show what they inquired about instead (the ad and form names stay in Details)
+function msgParts(l){const m=String(l.message||'');let offer='';const meta=/^(form name|ad name|adset name|platform)\\s*:/i;
+  const clean=m.split('\\n').map(line=>line.split(' \u00b7 ').filter(seg=>{const t=seg.trim(),o=/^offer\\s*:\\s*(.*)$/i.exec(t);if(o){offer=o[1].trim();return false}return !meta.test(t)}).join(' \u00b7 ')).filter(x=>x.trim()).join('\\n');
+  return {offer:offer,clean:clean,had:!!offer||/(^|\u00b7\\s*)(form name|ad name|adset name|platform)\\s*:/i.test(m)}}
+function msgHtml(l){const p=msgParts(l);let h='';if(p.had)h+='<p class="msg">'+$(p.offer||l.service||'Quote request')+'</p>';if(p.clean)h+='<p class="msg">&ldquo;'+$(p.clean.slice(0,400))+'&rdquo;</p>';return h}
 function row(l,kind){const veh=[l.year,l.make,l.model].filter(Boolean).join(' '),tel=(l.phone||'').replace(/[^\\d+]/g,''),t=tplFor(l)[0],msg=tplFill(t,l).body;
   const st='<span class="pill st">'+$(SNm[l.stage]||l.stage)+'</span> ';
   const why=st+(kind==='miss'?(l.vm?'Left a voicemail':'Missed call')+(l.src?' &middot; '+$(l.src):''):(l.type==='call'?'Called in':$(l.service||'Quote request'))+(veh?' &middot; '+$(veh):''));
-  return '<div class="row'+(kind==='miss'?' rmiss':NW(l)?'':' roth')+'" data-id="'+l.id+'"><div class="hd"><div><b>'+$(l.name||l.phone||l.email||'Unknown caller')+'</b><small>'+$(l.ago)+(l.ad?' &middot; <span class="pill ad">Ads</span>':'')+'</small></div><a class="op" href="/admin/pipeline#id='+l.id+'">Details</a></div><div class="why">'+why+'</div>'+(l.message&&kind!=='miss'?'<p class="msg">&ldquo;'+$(l.message.slice(0,400))+'&rdquo;</p>':'')+
+  return '<div class="row'+(kind==='miss'?' rmiss':NW(l)?'':' roth')+'" data-id="'+l.id+'"><div class="hd"><div><b>'+$(l.name||l.phone||l.email||'Unknown caller')+'</b><small>'+$(l.ago)+(l.ad?' &middot; <span class="pill ad">Ads</span>':'')+'</small></div><a class="op" href="/admin/pipeline#id='+l.id+'">Details</a></div><div class="why">'+why+'</div>'+(kind!=='miss'?msgHtml(l):'')+
   '<div class="acts">'+(tel?'<a class="btn call" href="tel:'+$(tel)+'" data-act="call">Call '+$(l.phone)+'</a><a class="btn" href="'+$(smsHref(l.phone,msg))+'" data-act="text">Text</a>':'')+(NW(l)?'<button class="btn dn" data-act="done">Contacted</button>':'')+'</div></div>'}
 function draw(){const open=items.filter(NW).length;
   const h=items.length?'<section class="new"><h2>Last 24 hours <i>'+items.length+'</i></h2><div class="rows">'+items.map(l=>row(l,l.type==='call'&&l.answered===0&&NW(l)?'miss':'nw')).join('')+'</div></section>':'';
