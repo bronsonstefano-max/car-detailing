@@ -1573,6 +1573,9 @@ function when(sqlUtc) {
 const hasClick = l => !!(l && (l.gclid || l.gbraid || l.wbraid));
 // the shop login never sees where a lead came from: campaign, ad, keyword, landing page, form name and click ids are blanked before the page is built
 const AD_LINE = /^(form name|ad name|adset name|platform|campaign|keyword)\s*:/i;
+// a Meta lead's message carries "form name: ... · ad name: ... · offer: ..." on one line. The card shows the offer by name; the full line stays in the lead's details.
+const offerOf = m => { const r = /(?:^|\u00b7\s*)offer:\s*([^\u00b7\n]+)/i.exec(String(m || "")); return r ? r[1].trim() : ""; };
+const msgNoMeta = m => String(m || "").split("\n").map(line => line.split(" \u00b7 ").filter(seg => !/^(form name|ad name|adset name|platform|offer)\s*:/i.test(seg.trim())).join(" \u00b7 ")).filter(x => x.trim()).join("\n");
 const noAds = l => ({
   ...l, recording: "", page: "", referrer: "", gclid: "", gbraid: "", wbraid: "", utm_source: "", utm_medium: "", utm_campaign: "", utm_term: "",
   message: String(l.message || "").split("\n").map(line => line.split(" · ").filter(seg => !AD_LINE.test(seg.trim())).join(" · ")).filter(x => x.trim()).join("\n"),
@@ -1609,11 +1612,12 @@ async function adminPage(env, user = "") {
         <div class="tags">${l.type === "newsletter" ? '<span class="tag nl">Newsletter</span>' : ""}${callTag(l)}${own ? `<span class="tag ${src.ad ? "ad" : ""}">${esc(src.label)}</span>` : ""}${l.type === "newsletter" ? "" : l.stage === "new" ? '<span class="tag hot">New</span>' : `<span class="tag ok">${esc(stageName(l.stage))}</span>`}${l.follow_up ? `<span class="tag fu">${esc(l.follow_up)}</span>` : ""}</div></div>
       <div class="grid">
         ${l.service ? `<div><label>Service</label>${esc(l.service)}${l.also_interested ? `<small>also: ${esc(l.also_interested)}</small>` : ""}</div>` : ""}
+        ${offerOf(l.message) ? `<div><label>Offer</label>${esc(offerOf(l.message))}</div>` : ""}
         ${veh ? `<div><label>Vehicle</label>${esc(veh)}</div>` : ""}
         ${src.detail ? `<div><label>Campaign</label>${esc(src.detail)}</div>` : ""}
         ${l.page ? `<div><label>Landed on</label>${esc(l.page)}</div>` : ""}
       </div>
-      ${l.message ? `<p class="msg">&ldquo;${esc(l.message)}&rdquo;</p>` : ""}
+      ${msgNoMeta(l.message) ? `<p class="msg">&ldquo;${esc(msgNoMeta(l.message))}&rdquo;</p>` : ""}
       ${l.recording ? `<a class="rec" href="${esc(l.recording)}" target="_blank" rel="noopener">Listen to the call</a>` : ""}
       <div class="actions">${tel ? `<a class="btn call" href="tel:${esc(tel)}">Call ${esc(l.phone)}</a>` : ""}<a class="btn" href="mailto:${esc(l.email)}">Email</a>
         <select class="btn stage" data-id="${l.id}" data-cur="${l.stage}" aria-label="Stage">${STAGES.map(([k, n]) => `<option value="${k}"${k === l.stage ? " selected" : ""}>${n}</option>`).join("")}</select></div>
@@ -1807,8 +1811,8 @@ M.addEventListener&&M.addEventListener('change',draw);
 board.addEventListener('click',e=>{const m=e.target.closest('[data-more]');if(m){LIM[m.dataset.more]=lim(m.dataset.more)+60;draw()}});
 document.getElementById('tabs').addEventListener('click',e=>{const t=e.target.closest('[data-tab]');if(t){cur=t.dataset.tab;draw();window.scrollTo({top:0})}});
 const SN=k=>(S.find(x=>x[0]===k)||[0,k])[1];const TODAY=D.today;const fmtD=d=>{const p=d.split('-');return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+p[1]-1]+' '+(+p[2])};
-function parseMsg(l){const x={answers:[],form:'',ad:'',adset:'',plat:'',rest:[]};(l.message||'').split('\\n').forEach(line=>{line=line.trim();if(!line)return;
-    if(/^(form name|ad name|adset name|platform):/i.test(line)){line.split(' · ').forEach(seg=>{const m=/^(form name|ad name|adset name|platform):\\s*(.*)$/i.exec(seg.trim());if(m){const k=m[1].toLowerCase();if(k==='form name')x.form=m[2];else if(k==='ad name')x.ad=m[2];else if(k==='adset name')x.adset=m[2];else x.plat=m[2]}});return}
+function parseMsg(l){const x={answers:[],form:'',ad:'',adset:'',plat:'',offer:'',rest:[]};(l.message||'').split('\\n').forEach(line=>{line=line.trim();if(!line)return;
+    if(/^(form name|ad name|adset name|platform|offer):/i.test(line)){line.split(' \u00b7 ').forEach(seg=>{const m=/^(form name|ad name|adset name|platform|offer):\\s*(.*)$/i.exec(seg.trim());if(m){const k=m[1].toLowerCase();if(k==='form name')x.form=m[2];else if(k==='ad name')x.ad=m[2];else if(k==='adset name')x.adset=m[2];else if(k==='offer')x.offer=m[2];else x.plat=m[2]}});return}
     const q=line.indexOf('?');if(q>3&&q<140){x.answers.push([line.slice(0,q+1),line.slice(q+1).trim()]);return}
     const m=/^([^:]{2,60}):\\s+(.+)$/.exec(line);if(m&&!/^(Voicemail|Missed)/i.test(line)&&l.type!=='call'){x.answers.push([m[1],m[2]]);return}
     x.rest.push(line)});return x}
@@ -1816,7 +1820,7 @@ const kv=(k,v)=>v?'<div class="kvr"><span>'+$(k)+'</span><b>'+$(v)+'</b></div>':
 function infoHtml(l,veh){const p=parseMsg(l),meta=l.utm_medium==='paid_social',web=!meta&&(l.page||'').replace(/^https?:\\/\\/[^/]+/,'');
   const ad=meta?(p.ad||l.utm_term):'',kw=meta?'':l.utm_term;
   const src='<div class="src"><div class="srch"><span class="spill'+(l.ad?' ad':'')+'">'+$(l.src||'Direct')+'</span>'+(meta?'<span class="sm">Instant Form</span>':'')+'</div>'+
-    kv('Campaign',l.utm_campaign)+kv(meta?'Ad':'Keyword',meta?ad:kw)+kv('Ad set',p.adset)+kv('Form',p.form)+kv('Landed on',web)+'</div>';
+    kv('Offer',p.offer)+kv('Campaign',l.utm_campaign)+kv(meta?'Ad':'Keyword',meta?ad:kw)+kv('Ad set',p.adset)+kv('Form',p.form)+kv('Landed on',web)+'</div>';
   const ans=p.answers.length?'<div class="fans">'+p.answers.map(a=>'<div class="fanr"><span>'+$(a[0])+'</span><b>'+$(a[1]||'-')+'</b></div>').join('')+'</div>':'';
   const rest=p.rest.length?'<p class="msg">&ldquo;'+$(p.rest.join(' '))+'&rdquo;</p>':'';
   if(!D.own)return '<div class="sum2"><div><label>Service</label><b>'+$(l.service||'-')+'</b>'+(l.also_interested?'<small>also: '+$(l.also_interested)+'</small>':'')+'</div><div><label>Vehicle</label><b>'+$(veh||'-')+'</b></div></div>'+ans+rest;
@@ -4238,11 +4242,11 @@ function secs(t){const o=[];String(t||'').split('\\n').forEach(line=>{line=line.
 function setMode(){const m=el('mainv');if(!m)return;m.className=(state==='connecting'||state==='live')?'m-call':(state==='ended'?'m-ended':'m-idle');if(state==='idle')el('coach').hidden=true}
 function drawBrief(l){const b=el('brief');if(!l){b.innerHTML='';return}
   const car=[l.year,l.make,l.model].filter(Boolean).join(' '),first=String(l.name||'').trim().split(/\\s+/)[0],fn=first&&!/^\\+?[\\d\\s()-]+$/.test(first)?first:pretty(l.phone);
-  const lines=String(l.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform):/i.test(x)).slice(0,6);
+  const lines=String(l.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform|offer):/i.test(x)).slice(0,6);
   let open='',ask='',offer='';{const bl=briefLines(l);if(bl){open=bl.open;ask=bl.ask;offer=bl.offer}else if(gsvc(l)){const S=secs(fillT(ST[gsvc(l)],l)),off=S.find(x=>/price|offer|quote/i.test(x.h));open=S[0]&&S[0].l[0];ask=S[1]&&S[1].l[0];offer=off&&off.l[0]}}
   const hist=(l.texts||[]).map(t=>(t.direction==='in'?'They texted: ':'You texted: ')+t.body).concat((l.history||[]).slice(0,3).map(h=>h.reason));
   b.innerHTML='<div class="tabs" id="btabs"><button type="button" data-b="brief" class="'+(bt==='brief'?'on':'')+'">Brief</button><button type="button" data-b="info" class="'+(bt==='info'?'on':'')+'">Lead info</button></div><div id="bbody" class="bbody"'+(bt==='brief'?'':' hidden')+'><div class="bh"><span class="av">'+$(initials(l.name))+'</span><div style="min-width:0;flex:1"><h2>'+$(l.name||pretty(l.phone))+'</h2><div class="ph">'+$(pretty(l.phone))+'</div></div>'+(l.cb?'<span class="pill warn">Callback due</span>':'')+(l.fresh?'<span class="pill ok">New lead</span>':'')+'</div>'
-   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div><div class="fromln" id="fromchip" hidden></div>'
+   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div><div class="fromln" id="fromchip" hidden></div>'
    +(l.rank&&l.rank.detail&&l.rank.detail.length?'<div class="whyn"><h4>Why this lead is next</h4><ul>'+l.rank.detail.map(x=>'<li>'+$(x)+'</li>').join('')+'</ul></div>':'')+'<div class="bgrid"><div class="bc"><h4>What they asked for</h4><p class="big">'+$(l.service||'Quote request')+'</p>'+(car?'<p>'+$(car)+'</p>':'')+lines.map(x=>'<p class="mut">'+$(x)+'</p>').join('')+(hist.length?'<h4>History</h4>'+hist.map(x=>'<p class="mut">'+$(x)+'</p>').join(''):'')+'</div>'
    +'<div class="bc">'+(ask?'<h4>Ask first</h4><p class="big">'+$(ask)+'</p>':'')+(offer?'<h4>The offer</h4><p>'+$(offer)+'</p>':'')+'</div></div></div><div id="infoc" class="inf"'+(bt==='info'?'':' hidden')+'></div>'
    +'<div class="bact"><button class="btn skip" id="sk2" type="button">Skip</button><button class="btn g bcall" id="cb2" type="button">Call '+$(fn)+'</button></div>';
@@ -4263,7 +4267,7 @@ function infoHtml(d){if(!d)return '<p class="empty">Loading lead info...</p>';co
      +'<div class="fg"><div><small>Stage</small><b>'+$(L.stage)+'</b></div><div><small>Job value</small><b>'+(L.value?'$'+Math.round(L.value):'-')+'</b></div><div><small>Came in</small><b>'+$(fmtT(L.created_at))+'</b></div><div><small>Source</small><b>'+$([L.utm_medium==='paid_social'?'Facebook':L.utm_source,L.utm_campaign].filter(Boolean).join(' / ')||'Website')+'</b></div>'
      +'<div><small>Call attempts</small><b>'+F.attempts+' ('+F.connected+' connected)</b></div><div><small>Talk time</small><b>'+dur(F.talkSecs)+'</b></div><div><small>First contact</small><b>'+(F.firstContactMins==null?'Not yet':F.firstContactMins<60?F.firstContactMins+' min':Math.round(F.firstContactMins/60)+' hr')+'</b></div><div><small>Last attempt</small><b>'+(F.lastTry?$(fmtT(F.lastTry)):'-')+'</b></div>'
      +'<div><small>Texts</small><b>'+F.textsOut+' sent / '+F.textsIn+' got</b></div><div><small>Appointment</small><b>'+(L.appt_at?$(L.appt_at.replace('T',' ')):'-')+'</b></div><div><small>Follow-up</small><b>'+$(L.follow_up_date||'-')+'</b></div><div><small>Email</small><b>'+$(L.email||'-')+'</b></div></div>'
-     +'<div class="row"><div class="top"><b>What they asked for</b></div><p>'+$([L.service,car].filter(Boolean).join(' \u00b7 ')||'Quote request')+'</p>'+(L.also_interested?'<p class="empty">Also interested in: '+$(L.also_interested)+'</p>':'')+String(L.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform):/i.test(x)).map(x=>'<p class="empty">'+$(x)+'</p>').join('')+'</div>'
+     +'<div class="row"><div class="top"><b>What they asked for</b></div><p>'+$([L.service,car].filter(Boolean).join(' \u00b7 ')||'Quote request')+'</p>'+(L.also_interested?'<p class="empty">Also interested in: '+$(L.also_interested)+'</p>':'')+String(L.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform|offer):/i.test(x)).map(x=>'<p class="empty">'+$(x)+'</p>').join('')+'</div>'
      +(L.notes?'<div class="row"><div class="top"><b>Notes on the lead</b></div><p>'+$(L.notes)+'</p></div>':'')
      +'<a class="btn sm" href="/admin/pipeline#id='+L.id+'" style="text-decoration:none;display:inline-flex;align-items:center;align-self:flex-start">Open lead / book</a>'}
   else if(itab==='nt'){
@@ -4297,9 +4301,9 @@ function drawLead(){const l=Q[ix];const box=el('lead');
   if(!l){box.innerHTML='<h2>'+(Q.length?'Queue finished':'No leads to call')+'</h2><p class="note">'+(Q.length?'Nice work. Reload to check for new leads.':'New and not-contacted leads from the last 14 days, and callbacks that are due, show up here.')+'</p>';el('ctl').innerHTML='';el('brief').innerHTML='';el('after').hidden=true;return}
   const car=[l.year,l.make,l.model].filter(Boolean).join(' ');
   el('cwho').innerHTML='<span class="av">'+$(initials(l.name))+'</span><span style="min-width:0"><b>'+$(l.name||pretty(l.phone))+'</b><span class="ph2">'+$(pretty(l.phone))+'</span><br><span class="stt" id="st2">'+$(el('st').textContent)+'</span></span>';
-  const lines=String(l.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform):/i.test(x)).slice(0,6);
+  const lines=String(l.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform|offer):/i.test(x)).slice(0,6);
   box.innerHTML='<div class="bar"><h2 style="flex:1">'+$(l.name||pretty(l.phone))+'</h2>'+(l.cb?'<span class="pill warn">Callback due</span>':'')+(l.fresh?'<span class="pill ok">New lead</span>':'')+'</div><div class="ph">'+$(pretty(l.phone))+'</div>'
-   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div>'
+   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div>'
    +(lines.length?'<div class="kv">'+lines.map(x=>'<span>'+$(x)+'</span>').join('')+'</div>':'')
    +((l.texts&&l.texts.length)||(l.history&&l.history.length)?'<div class="hist">'+(l.texts||[]).map(t=>'<span>'+(t.direction==='in'?'They texted: ':'You texted: ')+$(t.body)+'</span>').join('')+(l.history||[]).slice(0,3).map(h=>'<span>'+$(h.reason)+'</span>').join('')+'</div>':'')
    +'<div class="bar"><a class="btn sm" href="/admin/pipeline#id='+l.id+'" style="text-decoration:none;display:inline-flex;align-items:center">Open lead / book</a></div>';
@@ -4330,6 +4334,7 @@ async function initDev(){if(typeof Twilio==='undefined'||!Twilio.Device){setup('
 let inbound=false,inCall=null;
 function liveStart(){state='live';t0=Date.now();sid=(call.parameters&&call.parameters.CallSid)||'';setSt('Connected','ok');gi=0;gPlay=null;gHot='';FACTS={goals:[]};COV={};SAID={};LH={};LH={};BR={};lastSaid=null;priceAt=0;depAsked=false;sigAt=0;gOpenPh='';drawScript();drawQ();coachStart(sid);clearInterval(tmr);tmr=setInterval(tick,500);drawCtl()}
 // a lead calls the CRM number: the dialer rings here (the page must be open); Answer takes the call with the same script and coach
+const offerMsg=m=>{const r=/(?:^|\u00b7\\s*)offer:\\s*([^\u00b7\\n]+)/i.exec(String(m||''));return r?r[1].trim():''};
 let fromReq=0;function loadFrom(l){const c=el('fromchip');if(!c||!l||!l.id||l.practice)return;const n=++fromReq;fetch('/admin/dialer/from?id='+l.id).then(r=>r.json()).then(d=>{if(n!==fromReq||!d||!d.success||!d.multi)return;c.textContent='';c.appendChild(document.createTextNode('Calling from '));const bb=document.createElement('b');bb.textContent=d.label;c.appendChild(bb);c.appendChild(document.createTextNode(' \u00b7 '+d.why));c.title=d.cap?(d.used+' of '+d.cap+' dials used today on this number'):'';c.hidden=false}).catch(()=>{})}
 function hideIncoming(){el('inb').hidden=true;inCall=null}
 function onIncoming(c){if(state==='live'||state==='connecting'){try{c.reject()}catch(_){}return}
