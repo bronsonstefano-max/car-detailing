@@ -843,7 +843,7 @@ async function handleMeta(request, env, url, ctx) {
   const ins = await env.DB.prepare(`INSERT INTO leads (type,name,email,phone,service,also_interested,make,year,model,message,page,referrer,gclid,gbraid,wbraid,utm_source,utm_medium,utm_campaign,utm_term,call_id,ip,user_agent,value)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(lead.type, lead.name, lead.email, lead.phone, lead.service, lead.also_interested, lead.make, lead.year, lead.model, lead.message, lead.page, lead.referrer, lead.gclid, lead.gbraid, lead.wbraid, lead.utm_source, lead.utm_medium, lead.utm_campaign, lead.utm_term, key, "", "meta-instant-form", offerVal || defaultValue(lead.service)).run();
-  const newLead = { ...lead, id: ins.meta && ins.meta.last_row_id };
+  const newLead = { ...lead, value: offerVal || defaultValue(lead.service), id: ins.meta && ins.meta.last_row_id };
   // the Instant Form has a required text-message consent box, so a Meta lead has agreed to texts. META_SMS_CONSENT=1 says so for every lead; otherwise a consent-looking answer on the form has to be ticked
   const consentAns = Object.entries(nd).find(([k, v]) => /consent|agree|optin|sms|text/.test(k) && !/^(no|false|0|)$/i.test(String(v).trim()));
   if (newLead.id && (env.META_SMS_CONSENT === "1" || env.META_SMS_MARKETING === "1" || consentAns)) await env.DB.prepare("UPDATE leads SET sms_consent = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
@@ -1163,19 +1163,21 @@ async function notify(env, lead, base) {
   const jobs = [];
   const veh = [lead.year, lead.make, lead.model].filter(Boolean).join(" ");
   const link = crmLink(env, base, "/admin/pipeline");
+  // "$695 Ceramic Coating": the offer's price leads the service so the alert says what the job is worth
+  const val = Number(lead.value) || defaultValue(lead.service), what = [val > 0 ? "$" + Math.round(val).toLocaleString("en-US") : "", lead.service].filter(Boolean).join(" ");
   // `text` is a ready-written line, so Zapier (or anything else) can pass it straight on as an SMS or chat message
-  const line = lead.type === "newsletter" ? `Newsletter signup: ${lead.email}` : `NEW LEAD: ${lead.name}, ${lead.service}${veh ? ", " + veh : ""}. ${lead.phone}. Call now. ${link}`;
+  const line = lead.type === "newsletter" ? `Newsletter signup: ${lead.email}` : `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}. ${lead.phone}. Call now. ${link}`;
   if (env.LEAD_WEBHOOK_URL) jobs.push(fetch(env.LEAD_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...lead, text: line, crm_link: link, phone_e164: e164(lead.phone), phone_display: prettyPhone(lead.phone), call_link: goLink(env, base, lead.id, lead.phone) }) }).catch(() => {}));
   if (lead.type === "newsletter") {
     jobs.push(sendEmail(env, { to: env.NOTIFY_TO, subject: `Newsletter signup: ${lead.email}`, html: `<p>${esc(lead.email)} joined the newsletter.</p>` }));
   } else {
     const rows = Object.entries(lead).filter(([, v]) => v).map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#666">${esc(k)}</td><td style="padding:4px 0"><b>${esc(v)}</b></td></tr>`).join("");
-    const text = `NEW LEAD: ${lead.name}, ${lead.service}${veh ? ", " + veh : ""}. ${lead.phone}. Call now, answer fast wins the job. ${link}`;
-    const html = `<p style="font-size:16px"><b>New lead: ${esc(lead.name)}</b> &middot; ${esc(lead.service)}${veh ? " &middot; " + esc(veh) : ""}</p>
+    const text = `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}. ${lead.phone}. Call now, answer fast wins the job. ${link}`;
+    const html = `<p style="font-size:16px"><b>New lead: ${esc(lead.name)}</b> &middot; ${esc(what)}${veh ? " &middot; " + esc(veh) : ""}</p>
       <p><a href="tel:${esc(lead.phone)}" style="background:#32cd32;color:#04120a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700">Call ${esc(lead.phone)}</a>
       &nbsp; <a href="${esc(link)}">Open in CRM</a></p><table>${rows}</table>`;
-    jobs.push(alertTeam(env, { subject: `New lead: ${lead.name} (${lead.service}${veh ? ", " + veh : ""})`, text, html,
-      push: { title: "New Lead Incoming", message: [lead.name, lead.service, veh].filter(Boolean).join(", "), click: lead.id ? crmLink(env, base, `/admin/pipeline#id=${lead.id}`) : crmLink(env, base, "/admin/today") } }));
+    jobs.push(alertTeam(env, { subject: `New lead: ${lead.name} (${what}${veh ? ", " + veh : ""})`, text, html,
+      push: { title: "New Lead Incoming", message: [lead.name, what, veh].filter(Boolean).join(", "), click: lead.id ? crmLink(env, base, `/admin/pipeline#id=${lead.id}`) : crmLink(env, base, "/admin/today") } }));
     // optional confirmation to the customer (needs a verified sending domain at Resend: set NOTIFY_FROM and AUTO_REPLY=1)
     if (env.AUTO_REPLY === "1" && lead.email) {
       jobs.push(sendEmail(env, {
