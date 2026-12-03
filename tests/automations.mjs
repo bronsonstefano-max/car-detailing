@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const D = process.env.D, PORT = process.env.PORT, T = `http://127.0.0.1:${PORT}`;
 let fails = 0;
@@ -31,5 +31,16 @@ run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_c
 await tick();
 eq("a lead that came in after is picked up by the automation", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=502`])[0][0][0] > 0, true);
 eq("the existing lead is still left alone", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=501`])[0][0][0], 0);
+// a job already booked before the switch still gets its appointment reminder (about 2 hours before it)
+const et = new Date(Date.now() + 110 * 60000), pr = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(et).map(x => [x.type, x.value]));
+const appt = `${pr.year}-${pr.month}-${pr.day}T${pr.hour}:${pr.minute}`;
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent,appt_at) VALUES (503,'quote','Booked Earlier','3055500503','Window Tint','booked',400,datetime('now','-5 days'),1,'${appt}')`]);
+await tick();
+eq("an appointment booked before the switch still gets its reminder", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=503`])[0][0][0] > 0, true);
+eq("and the old new-lead follow-up still skips that lead", run([`SELECT COUNT(*) FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE r.lead_id=503 AND a.kind='sequence'`])[0][0][0], 0);
+// old leads stay in the audience for promotional campaigns (one-off blasts are not touched by the automation start time)
+const ck = readFileSync(join(D, "cj"), "utf8").split("\n").map(l => l.split("\t")).find(c => c[5] === "dd_session"), cookie = ck ? "dd_session=" + ck[6] : "";
+const pv = await (await fetch(`http://localhost:${PORT}/admin/campaigns/preview`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ audience: {} }) })).json();
+eq("older leads are still in a promotional blast's audience", [pv.success, pv.count], [true, 3]);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);
