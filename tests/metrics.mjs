@@ -174,6 +174,13 @@ sql([`INSERT INTO number_health (num, level, at) VALUES ('+13055550001', 2, date
 eq("if the number we reached them on is resting, the main number is used", await dialFrom(405, "e"), MAIN);
 const fr = await get("/admin/dialer/from?id=402");
 eq("the dialer can show which number it will use and why", [fr.success, typeof fr.why, fr.multi], [true, "string", true]);
+// Meta Instant Form leads: a Zap can pass the offer price and name
+const metaPost = async body => (await fetch(`${T}/api/meta?key=testkey`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
+const m1 = await metaPost({ lead_id: "L695", full_name: "Offer Seven", phone_number: "3055500695", service: "Window Tint", value: "695", offer: "$695 tint offer", form_name: "Tint 695" });
+const m2 = await metaPost({ lead_id: "L000", full_name: "Offer Default", phone_number: "3055500696", service: "Window Tint" });
+const mq = (await get("/admin/dialer/queue?mode=smart")).leads || [], mv = Object.fromEntries(mq.map(l => [String(l.phone), [l.phone, l.value, l.message || ""]]));
+eq("a Meta lead takes the offer price a Zap passes", [m1.success, mv["3055500695"] && mv["3055500695"][1], /offer: \$695 tint offer/i.test(mv["3055500695"] ? mv["3055500695"][2] : ""), /Value: 695/.test(mv["3055500695"] ? mv["3055500695"][2] : "")], [true, 695, true, false]);
+eq("without a price the service default is used", [m2.success, mv["3055500696"] && mv["3055500696"][1] > 0], [true, true]);
 // a crash shows a plain page with a reference and is recorded for the owner
 const boom = await fetch(B + "/admin/errors?test=1", { headers: { cookie } }), boomText = await boom.text(), errLog = await get("/admin/errors");
 eq("a crashing page shows a friendly page, not Cloudflare's error", [boom.status, boomText.includes("Something went wrong"), boomText.includes("reference")], [500, true, true]);
