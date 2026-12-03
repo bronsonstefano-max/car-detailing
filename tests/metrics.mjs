@@ -181,6 +181,8 @@ const m2 = await metaPost({ lead_id: "L000", full_name: "Offer Default", phone_n
 const mq = (await get("/admin/dialer/queue?mode=smart")).leads || [], mv = Object.fromEntries(mq.map(l => [String(l.phone), [l.phone, l.value, l.message || ""]]));
 eq("a Meta lead takes the offer price a Zap passes", [m1.success, mv["3055500695"] && mv["3055500695"][1], /offer: \$695 tint offer/i.test(mv["3055500695"] ? mv["3055500695"][2] : ""), /Value: 695/.test(mv["3055500695"] ? mv["3055500695"][2] : "")], [true, 695, true, false]);
 eq("without a price the service default is used", [m2.success, mv["3055500696"] && mv["3055500696"][1] > 0], [true, true]);
+const leadsHtml = await (await fetch(B + "/admin", { headers: { cookie } })).text();
+eq("the lead card shows the offer by name, not the raw form/ad line", [leadsHtml.includes("<label>Offer</label>$695 tint offer"), /&ldquo;[^<]*form name:/i.test(leadsHtml)], [true, false]);
 // a crash shows a plain page with a reference and is recorded for the owner
 const boom = await fetch(B + "/admin/errors?test=1", { headers: { cookie } }), boomText = await boom.text(), errLog = await get("/admin/errors");
 eq("a crashing page shows a friendly page, not Cloudflare's error", [boom.status, boomText.includes("Something went wrong"), boomText.includes("reference")], [500, true, true]);
