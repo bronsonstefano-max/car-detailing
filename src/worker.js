@@ -326,7 +326,6 @@ async function handleOutbound(env, c, ctx) {
   // Otherwise the agent decides (moves it by hand, or answers "Did they answer?" with Answered).
   const target = isNewish(cur.stage) && dialed && !vm && dur > contactMinSecs(env) ? "contacted" : cur.stage;
   const row = (reason, when) => env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, at, by_user) VALUES (?,?,?,?,?,?)").bind(leadId, cur.stage, cur.stage, reason, when, by);
-  const willRetry = !dialed && !!dl && dl.source === "auto" && dl.attempt === 1 && !dl.retried && dialOn(env) && env.AUTO_DIAL === "1" && env.AUTO_DIAL_RETRY !== "0" && isNewish(cur.stage);
   // a first ring that "failed" within a minute is not acted on yet: the per-minute check decides once the call has had time to ring out (about 100 seconds), so the agent is never rung twice in quick succession
   if (!dialed && dl && dl.source === "auto" && dl.attempt === 1 && !dl.retried && dl.age < 60) return json({ success: true, deferred: true });
   const stmts = [env.DB.prepare("UPDATE dial_log SET done = 1, result = ? WHERE call_id = ?").bind(!dialed ? "notconnected" : vm ? "voicemail" : leadAnswered ? "answered" : "noanswer", callId)];
@@ -338,11 +337,10 @@ async function handleOutbound(env, c, ctx) {
       stmts.push(env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, at, by_user) VALUES (?,?,?,?,?,?)").bind(leadId, cur.stage, target, `Call longer than ${contactMinSecs(env)} seconds (${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, "0")})`, at, "system"));
       stmts.push(env.DB.prepare("UPDATE leads SET stage = ?, contacted = 1, stage_changed_at = datetime('now') WHERE id = ?").bind(target, leadId));
     }
-  } else if ((dl && dl.retried) || willRetry) stmts.push(row("Auto-dial: first ring not answered, ringing the agent again", at));
+  } else if (dl && dl.retried) stmts.push(row("Auto-dial: first ring not answered, ringing the agent again", at));
   else stmts.push(row((dl && dl.source === "auto" ? "Agent missed the auto-dial" : "Call not connected") + " (did not answer or did not press 1, so the lead was not called)" + (dl && dl.attempt > 1 ? " after two rings" : ""), at));
   await env.DB.batch(stmts);
   if (dl && dl.source === "queue") await queueAfterCall(env, callId, dialed, ctx).catch(() => {});
-  if (willRetry && await retryAuto(env, callId, leadId, dl.by_user).catch(() => false)) return json({ success: true, logged: true, retry: true });
   if (!dialed && dl && !dl.retried && (await env.DB.prepare("SELECT source FROM dial_log WHERE call_id = ?").bind(callId).first() || {}).source === "auto") {
     const ld = await env.DB.prepare("SELECT name, phone FROM leads WHERE id = ?").bind(leadId).first() || {};
     const link = env.CRM_HOST ? `https://${env.CRM_HOST}/today` : "";
@@ -350,44 +348,6 @@ async function handleOutbound(env, c, ctx) {
     await alertTeam(env, { subject: "Auto-dial not answered: call the lead", text, html: `<p><b>${esc(text.replace(link, "").trim())}</b></p>${link ? `<p><a href="${esc(link)}">Open today's list</a></p>` : ""}`, push: { title: "Auto-dial not answered", message: `${ld.name || ld.phone || "New lead"}: call them now`, click: link || undefined } }).catch(() => {});
   }
   return json({ success: true, logged: true });
-}
-
-async function retryAuto(env, callId, leadId, user) {
-  const claim = await env.DB.prepare("UPDATE dial_log SET retried = 1 WHERE call_id = ? AND retried = 0").bind(callId).run();
-  if (!claim.meta || !claim.meta.changes) return true;
-  const lead = await env.DB.prepare("SELECT id, name, phone, stage FROM leads WHERE id = ?").bind(leadId).first();
-  if (!lead || !isNewish(lead.stage)) return true;
-  const res = await placeCall(env, lead, user || "giordani", "auto", 2);
-  if (!res.ok) {
-    // the second ring is tried once only: retried stays 1 so a failure is not repeated every minute
-    await env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, ?, ? FROM leads WHERE id = ?").bind("Auto-dial: second ring failed: " + res.message.slice(0, 150), user || "giordani", leadId).run().catch(() => {});
-    return false;
-  }
-  return true;
-}
-// Rings the agent a second time when the first auto-dial ring was not picked up (AUTO_DIAL_RETRY=0 turns this off)
-async function retryDials(env) {
-  if (!dialOn(env) || !env.DB || env.AUTO_DIAL !== "1" || env.AUTO_DIAL_RETRY === "0") return;
-  await ensureTable(env.DB);
-  const rows = (await env.DB.prepare("SELECT d.call_id, d.lead_id, d.by_user FROM dial_log d WHERE d.source = 'auto' AND d.attempt = 1 AND d.retried = 0 AND d.done = 0 AND d.created_at <= datetime('now','-100 seconds') AND d.created_at >= datetime('now','-8 minutes') LIMIT 5").all()).results || [];
-  for (const row of rows) {
-    try {
-      const r = await fetch(`${env.CALLRAIL_API_BASE || "https://api.callrail.com"}/v3/a/${env.CALLRAIL_ACCOUNT_ID}/calls/${encodeURIComponent(row.call_id)}.json`, { headers: { authorization: `Token token=${env.CALLRAIL_API_TOKEN}` } });
-      if (!r.ok) { await logOnce(env, `RETRY CHECK FAILED: CallRail returned status ${r.status} for call ${row.call_id}`); continue; }
-      const c = await r.json().catch(() => null);
-      if (!c || !(c.id || c.call_id)) continue;
-      // the lead was reached or is on the line: no second ring
-      const connected = callConnected(env, c);
-      try { await env.DB.prepare("INSERT INTO hook_log (summary) VALUES (?)").bind(("RETRY CHECK: " + JSON.stringify({ id: row.call_id, answered: c.answered, voicemail: c.voicemail, duration: c.duration, talk_time: c.talk_time, call_type: c.call_type, retry: !connected })).slice(0, 300)).run(); } catch (e) { /* ignore */ }
-      if (connected) continue;
-      if (!(await retryAuto(env, row.call_id, row.lead_id, row.by_user))) {
-        const ld = await env.DB.prepare("SELECT name, phone FROM leads WHERE id = ?").bind(row.lead_id).first() || {};
-        const link = env.CRM_HOST ? `https://${env.CRM_HOST}/today` : "";
-        const text = `AUTO-DIAL NOT ANSWERED: the first ring was missed and the second ring could not be placed, so ${ld.name || ld.phone || "the new lead"} (${prettyPhone(ld.phone)}) was not called. Call them now. ${link}`.trim();
-        await alertTeam(env, { subject: "Auto-dial not answered: call the lead", text, html: `<p><b>${esc(text.replace(link, "").trim())}</b></p>`, push: { title: "Auto-dial not answered", message: `${ld.name || ld.phone || "New lead"}: call them now`, click: link || undefined } }).catch(() => {});
-      }
-    } catch (e) { console.error("retry error", e && e.message); }
-  }
 }
 
 async function logOnce(env, text) {
@@ -618,31 +578,6 @@ async function callrailTest(env) {
   return out;
 }
 
-// The same phone number is never auto-dialed twice within 15 minutes (a double form submission, or a test repeated quickly)
-async function autoDialOnce(env, lead) {
-  const d10 = digitsOf(lead.phone).slice(-10);
-  if (d10.length === 10) {
-    const dup = await env.DB.prepare("SELECT 1 x FROM dial_log d JOIN leads l ON l.id = d.lead_id WHERE d.source = 'auto' AND d.created_at >= datetime('now','-15 minutes') AND l.id != ? AND replace(replace(replace(replace(replace(l.phone,'-',''),' ',''),'(',''),')',''),'+','') LIKE ? LIMIT 1").bind(lead.id, "%" + d10).first().catch(() => null);
-    if (dup) {
-      await env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, ?, 'system' FROM leads WHERE id = ?").bind("Auto-dial skipped: this phone number was already auto-dialed in the last 15 minutes", lead.id).run().catch(() => {});
-      return;
-    }
-  }
-  return autoDial(env, lead);
-}
-// Rings the agent for a new form lead. A failure is written on the lead's history and sent as an alert, so it is never silent.
-async function autoDial(env, lead) {
-  const agent = (env.AUTO_DIAL_AGENT || "giordani").toLowerCase();
-  let res;
-  try { res = await placeCall(env, lead, agent, "auto"); } catch (e) { res = { ok: false, message: "Unexpected error: " + String((e && e.message) || e).slice(0, 160) }; }
-  if (res.ok) return;
-  try {
-    await env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, ?, ? FROM leads WHERE id = ?").bind("Auto-dial failed: " + res.message.slice(0, 200), agent, lead.id).run();
-    const link = env.CRM_HOST ? `https://${env.CRM_HOST}/today` : "";
-    const text = `AUTO-DIAL FAILED for ${lead.name || lead.phone}: ${res.message.slice(0, 160)}. Call the lead by hand. ${link}`.trim();
-    await alertTeam(env, { subject: "Auto-dial failed: call the lead", text, html: `<p><b>${esc(text.replace(link, "").trim())}</b></p>${link ? `<p><a href="${esc(link)}">Open today's list</a></p>` : ""}`, push: { title: "Auto-dial failed", message: `${lead.name || lead.phone}: call by hand. ${res.message.slice(0, 90)}`, click: link || undefined } });
-  } catch (e) { /* nothing more to do */ }
-}
 
 // Registers the shop's own number with CallRail as an outbound caller ID. CallRail then phones that number: answer and key in the code shown (owner only)
 async function verifyShopNumber(env, body) {
@@ -851,7 +786,6 @@ async function handleMeta(request, env, url, ctx) {
   if (newLead.id && env.META_SMS_MARKETING === "1") await env.DB.prepare("UPDATE leads SET sms_marketing = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
   if (newLead.id) ctx.waitUntil(linkByPhone(env, newLead.id).catch(() => {}));
   ctx.waitUntil(notify(env, newLead, url.origin));
-  if (env.AUTO_DIAL === "1" && newLead.id && phone && (env.AUTO_DIAL_ANYTIME === "1" || inBusinessHours())) ctx.waitUntil(autoDialOnce(env, newLead));
   return json({ success: true });
 }
 
@@ -913,8 +847,7 @@ async function handleLead(request, env, ctx) {
   if (newLead.id && smsConsent) await env.DB.prepare("UPDATE leads SET sms_consent = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
   if (newLead.id) ctx.waitUntil(linkByPhone(env, newLead.id).catch(() => {}));
   ctx.waitUntil(notify(env, newLead, new URL(request.url).origin));
-  // optional: ring the agent's phone straight away and connect them to the new lead (AUTO_DIAL=1, AUTO_DIAL_AGENT=giordani)
-  if (env.AUTO_DIAL === "1" && type === "quote" && newLead.id && (env.AUTO_DIAL_ANYTIME === "1" || inBusinessHours())) ctx.waitUntil(autoDialOnce(env, newLead));
+  // (automatic dialing of new leads through CallRail was removed for good: nothing rings the agent when a lead comes in)
   return json({ success: true });
 }
 
@@ -6071,7 +6004,6 @@ async function remindStale(env) {
 const WORKER = {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(remindStale(env).catch(e => console.error("reminder error", e && e.message)));
-    ctx.waitUntil(retryDials(env).catch(e => console.error("retry error", e && e.message)));
     ctx.waitUntil(flagSilentDials(env).catch(e => console.error("flag error", e && e.message)));
     ctx.waitUntil(pullTranscripts(env).catch(e => console.error("transcript error", e && e.message)));
     ctx.waitUntil(pullRecordings(env).catch(e => console.error("recording error", e && e.message)));
