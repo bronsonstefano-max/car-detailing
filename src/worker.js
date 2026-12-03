@@ -2998,9 +2998,19 @@ async function autoSend(env, a, step, lead) {
   await env.DB.prepare("UPDATE automation_runs SET status = ?, body = ? WHERE automation_id = ? AND lead_id = ? AND step_id = ?").bind(res.ok ? "sent" : "failed: " + String(res.message || "").slice(0, 100), body.slice(0, 1000), a.id, lead.id, step.id).run().catch(() => {});
   return 1;
 }
+// Automatic texts start with the leads that come in AFTER they were switched on: nobody who is already in the CRM gets one.
+// The moment is stamped the first time the automations run with sending on (before the quiet-hours check, so overnight leads are not missed).
+async function autoSince(env) {
+  const get = async () => (await env.DB.prepare("SELECT v FROM dial_settings WHERE k = 'auto_since'").first().catch(() => null) || {}).v || "";
+  let v = await get();
+  if (!v) { await env.DB.prepare("INSERT OR IGNORE INTO dial_settings (k, v) VALUES ('auto_since', ?)").bind(new Date().toISOString().slice(0, 19).replace("T", " ")).run(); v = await get(); }
+  return v;
+}
 async function runAutomations(env) {
-  if (!env.DB || !autoMode(env) || !quietHoursOk(env)) return;
+  if (!env.DB || !autoMode(env)) return;
   await ensureTable(env.DB);
+  const since = await autoSince(env);
+  if (!quietHoursOk(env)) return;
   const autos = (await env.DB.prepare("SELECT * FROM automations WHERE active = 1 ORDER BY id").all()).results || [];
   if (!autos.length) return;
   const allSteps = (await env.DB.prepare("SELECT * FROM automation_steps ORDER BY automation_id, pos").all()).results || [];
@@ -3015,7 +3025,7 @@ async function runAutomations(env) {
     if (rules.business_hours && env.AUTO_DIAL_ANYTIME !== "1" && !inBusinessHours()) continue;
     const runs = (await env.DB.prepare("SELECT lead_id, step_id, at FROM automation_runs WHERE automation_id = ?").bind(a.id).all()).results || [];
     if (a.kind === "appointment") {
-      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND appt_at >= date('now','-1 day') LIMIT 200").all()).results || [];
+      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND created_at >= ? AND appt_at >= date('now','-1 day') LIMIT 200").bind(since).all()).results || [];
       for (const l of rows) {
         const at = etLocalToUtc(l.appt_at); if (!at) continue;
         for (const st of steps) {
@@ -3038,8 +3048,8 @@ async function runAutomations(env) {
     const rows = (await env.DB.prepare(`SELECT l.id, l.name, l.phone, l.service, l.year, l.make, l.model, l.appt_at, ${anchor} AS anchor,
         (SELECT COUNT(*) FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.at >= ${anchor}) AS replies
       FROM leads l WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' AND l.sms_consent = 1
-        AND l.stage IN (${useStages.map(() => "?").join(",")}) AND ${anchor} >= datetime('now', ?)${svcSql} ORDER BY ${anchor} LIMIT 300`)
-      .bind(...useStages, `-${days} days`, ...svc.map(x => "%" + x + "%")).all()).results || [];
+        AND l.stage IN (${useStages.map(() => "?").join(",")}) AND ${anchor} >= datetime('now', ?) AND l.created_at >= ?${svcSql} ORDER BY ${anchor} LIMIT 300`)
+      .bind(...useStages, `-${days} days`, since, ...svc.map(x => "%" + x + "%")).all()).results || [];
     for (const l of rows) {
       if (rules.stop_on_reply !== false && l.replies) continue; // they answered: a person takes over
       const mine = runs.filter(r => r.lead_id === l.id);
@@ -3084,7 +3094,7 @@ async function automationsData(env) {
   const log = (await env.DB.prepare(`SELECT r.at, r.status, r.body, r.lead_id, l.name lead, a.name automation, s.pos
       FROM automation_runs r LEFT JOIN leads l ON l.id = r.lead_id LEFT JOIN automations a ON a.id = r.automation_id LEFT JOIN automation_steps s ON s.id = r.step_id ORDER BY r.rowid DESC LIMIT 40`).all()).results || [];
   return json({
-    success: true, twilio: twilioOn(env), auto: env.TEXT_AUTO === "1", review: !!reviewLink(env), stages: STAGES,
+    success: true, twilio: twilioOn(env), auto: env.TEXT_AUTO === "1", since: await (async () => { const r = await env.DB.prepare("SELECT v FROM dial_settings WHERE k = 'auto_since'").first().catch(() => null); return r && r.v ? isoUtc(r.v) : ""; })(), review: !!reviewLink(env), stages: STAGES,
     automations: autos.map(a => { let rules = {}; try { rules = JSON.parse(a.rules || "{}"); } catch (e) { /* */ } return { ...a, rules, steps: steps.filter(s => s.automation_id === a.id) }; }),
     log: log.map(x => ({ ...x, at: isoUtc(x.at) })),
   });
@@ -3181,8 +3191,8 @@ function dur(m){const s=spl(m);const u=s[1]===1440?'day':s[1]===60?'hour':'minut
 async function load(){try{const r=await fetch('/admin/automations/data');D=await r.json();draw()}catch(_){document.getElementById('ban').textContent='Could not load. Pull down to refresh.'}}
 function draw(){const b=document.getElementById('ban');
   if(!D.twilio){b.className='ban warn';b.innerHTML='Texting is not connected yet. Add the Twilio keys in Cloudflare. Nothing below sends until then.'}
-  else if(!D.auto){b.className='ban warn';b.innerHTML='Automatic sending is <b>OFF</b>. Add <b>TEXT_AUTO = 1</b> in Cloudflare to start. Nothing below sends until then.'}
-  else{b.className='ban ok';b.innerHTML='Automatic sending is <b>ON</b>. Active automations are sending now.'}
+  else if(!D.auto){b.className='ban warn';b.innerHTML='Automatic sending is <b>OFF</b>. Add <b>TEXT_AUTO = 1</b> in Cloudflare to start. Nothing below sends until then. When it starts, only leads that come in after that moment get these texts. Leads already in the CRM are never texted.'}
+  else{b.className='ban ok';b.innerHTML='Automatic sending is <b>ON</b>. Active automations are sending now, only to leads that came in after '+(D.since?new Date(D.since).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'it was switched on')+'. Leads already in the CRM are left alone.'}
   document.getElementById('list').innerHTML=D.automations.map(a=>'<div class="card" data-id="'+a.id+'"><div class="t"><b>'+$(a.name)+'</b><small><span class="pill">'+$(KIND[a.kind]||a.kind)+'</span>'+a.steps.length+' text'+(a.steps.length===1?'':'s')+(a.kind==='appointment'?'':' &middot; stops after '+(a.rules.max_days||8)+' days')+'</small></div><button class="btn" data-edit="'+a.id+'" type="button">Edit</button><label class="sw" title="On or off"><input type="checkbox" data-tg="'+a.id+'"'+(a.active?' checked':'')+'><i></i></label></div>').join('')||'<p class="note">No automations yet.</p>';
   const L=D.log||[];document.getElementById('log').innerHTML=L.length?'<tr><th>When</th><th>Automation</th><th>Lead</th><th>Result</th><th>Message</th></tr>'+L.map(x=>'<tr><td>'+new Date(x.at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+'</td><td>'+$(x.automation||'')+' #'+((x.pos||0)+1)+'</td><td><a href="/admin/pipeline#id='+x.lead_id+'" style="color:#7fb7ff">'+$(x.lead||'Lead')+'</a></td><td>'+$(x.status)+'</td><td>'+$(String(x.body||'').slice(0,90))+'</td></tr>').join(''):'<tr><td class="note">Nothing has been sent yet.</td></tr>'}
 document.getElementById('list').addEventListener('click',e=>{const b=e.target.closest('[data-edit]');if(b)edit(D.automations.find(a=>a.id==b.dataset.edit))});
