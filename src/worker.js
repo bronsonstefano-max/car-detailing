@@ -52,10 +52,14 @@ const FOLLOWUPS = {
 };
 
 // the table setup and upgrades are dozens of database round trips: do them once per worker instance, not on every page and every poll
-let schemaReady = null;
-function ensureTable(db) {
-  if (!schemaReady) schemaReady = ensureTableRun(db).catch(e => { schemaReady = null; throw e; });
-  return schemaReady;
+// Only a "done" flag is kept between requests, never the promise itself: Cloudflare now rejects a promise created by one request and awaited by another
+// ("This promise was created by a request that has since ended"), which crashed pages. The setup is safe to run twice (every step is IF NOT EXISTS or checks first).
+let schemaDone = false;
+async function ensureTable(db) {
+  if (schemaDone) return;
+  try { await ensureTableRun(db); }
+  catch (e) { if (!/duplicate column|already exists/i.test(String((e && e.message) || e))) throw e; } // another request got there first
+  schemaDone = true;
 }
 async function ensureTableRun(db) {
   await db.batch([
