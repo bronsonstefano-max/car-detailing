@@ -1578,8 +1578,8 @@ ${FOLLOW_CSS}
 .csv{color:#cfd3d9;text-decoration:none;border:1px solid #232932;border-radius:10px;padding:10px 14px}
 main{padding:0 22px 40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
 .lead{background:#0d1116;border:1px solid #1d2229;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;cursor:pointer}.lead.new{border-color:#244d2a}.lead.done{opacity:.6}
-.top{display:flex;justify-content:space-between;gap:10px}h3{margin:0;font-size:17px}.when{color:#8a9099;font-size:12.5px;margin-top:2px}
-.tags{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start}.tag{font-size:11.5px;padding:3px 9px;border-radius:999px;background:#171c23;color:#aab0b9;white-space:nowrap}
+.top{display:flex;justify-content:space-between;gap:10px}.top>div:first-child{min-width:0;flex:1 1 auto}h3{margin:0;font-size:17px;overflow-wrap:anywhere}.when{color:#8a9099;font-size:12.5px;margin-top:2px}
+.tags{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start;min-width:0;max-width:60%}.tag{font-size:11.5px;padding:3px 9px;border-radius:999px;background:#171c23;color:#aab0b9;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.3}@media(max-width:700px){.lead .top{flex-direction:column;gap:8px}.lead .tags{max-width:100%;justify-content:flex-start}}
 .tag.ad{background:#14263f;color:#8ec0ff}.tag.call{background:#2a1f3d;color:#c9a8ff}.tag.fu{background:#2a1f3d;color:#c9a8ff}.tag.miss{background:#3b1d1d;color:#ff9a9a;font-weight:700}.rec{color:#8ec0ff;font-size:13px}.tag.hot{background:#32cd32;color:#04120a;font-weight:700}.tag.ok{background:#1a2a1c;color:#7fe07f}.tag.nl{background:#2b2411;color:#f0c050}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 14px}label{display:block;color:#7c838d;font-size:11px;text-transform:uppercase;letter-spacing:.7px;margin-bottom:1px}small{display:block;color:#8a9099}
 .msg{margin:0;background:#10141a;border-left:3px solid #32cd32;padding:10px 12px;border-radius:0 8px 8px 0;color:#d6d9de;white-space:pre-line}
@@ -2120,7 +2120,7 @@ h1{font-size:19px;margin:0}h1 b{color:#32cd32}.navtabs{display:flex;gap:6px;flex
 .pill2{display:inline-block;background:#0f2c18;color:#4fdc5a;border:1px solid #1f6a37;border-radius:999px;padding:2px 11px;font-size:12px;font-weight:700}
 ${BNAV_CSS}
 @media(max-width:1279px){.app{grid-template-columns:330px minmax(0,1fr)}.info{position:fixed;top:0;right:0;bottom:0;width:min(360px,100vw);z-index:40;box-shadow:-20px 0 60px rgba(0,0,0,.6)}}
-@media(max-width:700px){header{padding:10px 14px}h1{font-size:17px}.app,.app.noinfo{grid-template-columns:1fr}.pane{display:none}.app.open .list{display:none}.app.open .pane{display:flex}.bk{display:block}.m{max-width:86%}.msgs{padding:12px}.th{padding:13px 12px}}
+@media(max-width:700px){.ph{flex-wrap:wrap;gap:8px 10px;padding:10px 12px}.ph .av{width:36px!important;height:36px!important;flex:none}.ph .t{flex:1 1 calc(100% - 130px)}.ph .t b{font-size:15px}.ph .t span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ph .ib{flex:1 1 0;justify-content:center;white-space:nowrap;padding:9px 4px;font-size:13px}header{padding:10px 14px}h1{font-size:17px}.app,.app.noinfo{grid-template-columns:1fr}.pane{display:none}.app.open .list{display:none}.app.open .pane{display:flex}.bk{display:block}.m{max-width:86%}.msgs{padding:12px}.th{padding:13px 12px}}
 </style></head><body>
 <header><h1>Divine Detailers <b>conversations</b></h1>${nav("messages", tc, owner)}</header>
 ${bnav("messages", tc, owner)}
