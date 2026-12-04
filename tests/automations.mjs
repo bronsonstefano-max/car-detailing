@@ -64,5 +64,8 @@ eq("after the wait the next batch of 10 goes out", sent(), 20);
 run([`UPDATE campaigns SET last_batch_at = datetime('now','-20 minutes')`]);
 await tick();
 eq("the last batch finishes the campaign", [sent(), run([`SELECT status FROM campaigns`])[0][0][0]], [26, "sent"]);
+// the message goes out exactly as written: no opt-out line is added to it
+const sentBody = run([`SELECT body FROM messages WHERE body LIKE 'Hi Drip%' LIMIT 1`])[0];
+eq("a blast is sent exactly as written, nothing added", sentBody.length ? sentBody[0][0] : "(not logged)", "Hi Drip, test promo");
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);
