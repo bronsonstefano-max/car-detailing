@@ -187,6 +187,11 @@ const adId = (mq.find(l => String(l.phone) === "3055500695") || {}).id, adInfo =
 eq("a new lead triggers no automatic dial, even with AUTO_DIAL=1", [!!adId, (adInfo.activity || []).some(a => /auto-dial/i.test(a.reason || ""))], [true, false]);
 const leadsHtml = await (await fetch(B + "/admin", { headers: { cookie } })).text();
 eq("the lead card shows the offer by name, not the raw form/ad line", [leadsHtml.includes("<label>Offer</label>$695 tint offer"), /&ldquo;[^<]*form name:/i.test(leadsHtml)], [true, false]);
+// a task typed by hand (what to do + the day) is saved on the lead
+const tkId = (mq.find(l => String(l.phone) === "3055500695") || {}).id;
+const tkSave = await post("/admin/lead", { id: tkId, task: "Call back about the quote", follow_date: "2026-12-20" });
+const tkLead = (await get("/admin/dialer/lead?id=" + tkId)).lead || {};
+eq("a task's text and day are saved on the lead", [tkSave.success, tkLead.follow_up, tkLead.follow_up_date], [true, "Call back about the quote", "2026-12-20"]);
 // a crash shows a plain page with a reference and is recorded for the owner
 const boom = await fetch(B + "/admin/errors?test=1", { headers: { cookie } }), boomText = await boom.text(), errLog = await get("/admin/errors");
 eq("a crashing page shows a friendly page, not Cloudflare's error", [boom.status, boomText.includes("Something went wrong"), boomText.includes("reference")], [500, true, true]);

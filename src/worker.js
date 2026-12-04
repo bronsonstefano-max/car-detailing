@@ -5799,9 +5799,9 @@ function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet(
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
   +'<h4>'+(has?'Reschedule':'New appointment')+'</h4><div class="lmg"><div><label>Date and time</label><input data-f="appt" type="datetime-local" value="'+lmE(at)+'"></div><div><label>Price ($)</label><input data-f="price" type="number" value="'+lmE(pr)+'"></div></div>'
   +'<div style="margin-top:12px"><button type="button" class="lmgo" id="lmbook">'+(has?'Save new time':'Book it')+'</button></div><p class="lmmut" style="margin-top:8px">Booking moves the lead to Deposit collected, sets the reminder text and adds the job to the calendar.</p>'}
-function lmTk(d,L){const fd=lmGet('follow_date',L.follow_up_date||'');
-  return '<h4>Follow-up</h4><div class="lmcard"><b>'+lmE(L.follow_up||'No follow-up set')+'</b><div class="lmmut">'+(fd?'Due '+lmE(fd):'Pick a day so this lead is not forgotten.')+'</div></div>'
-  +'<div class="lmg" style="margin-top:12px"><div><label>Follow up on</label><input data-f="follow_date" type="date" value="'+lmE(fd)+'"></div><div><label>Quick set</label><div class="lmq"><button type="button" data-q="1">Tomorrow</button><button type="button" data-q="2">In 2 days</button><button type="button" data-q="7">Next week</button><button type="button" data-q="0">Clear</button></div></div></div><p class="lmmut" style="margin-top:8px">Press Update to save. Call results you pick after a call also set the next follow-up for you.</p>'}
+function lmTk(d,L){const fd=lmGet('follow_date',L.follow_up_date||''),tk=lmGet('task',L.follow_up||'');
+  return '<h4>Follow-up</h4><div class="lmcard"><b>'+lmE(L.follow_up||(L.follow_up_date?'Follow up':'No follow-up set'))+'</b><div class="lmmut">'+(L.follow_up_date?'Due '+lmE(L.follow_up_date):'Pick a day so this lead is not forgotten.')+'</div></div>'
+  +'<div class="lmg" style="margin-top:12px"><div style="grid-column:1/-1"><label>What to do</label><input data-f="task" type="text" maxlength="120" placeholder="Call back about the quote" value="'+lmE(tk)+'"></div><div><label>Follow up on</label><input data-f="follow_date" type="date" value="'+lmE(fd)+'"></div><div><label>Quick set</label><div class="lmq"><button type="button" data-q="1">Tomorrow</button><button type="button" data-q="2">In 2 days</button><button type="button" data-q="7">Next week</button><button type="button" data-q="0">Clear</button></div></div></div><p class="lmmut" style="margin-top:8px">Press Update to save. Call results you pick after a call also set the next follow-up for you.</p>'}
 function lmNt(d,L){const n=d.notes||[];
   return '<h4>Add a note</h4><textarea id="lmnote" rows="3" placeholder="What was said, what the lead cares about..."></textarea><div style="margin-top:8px"><button type="button" class="lmgo" id="lmnadd">Add note</button></div><h4>Notes ('+n.length+')</h4>'
   +(n.length?n.map(x=>'<div class="lmcard"><div class="lmpre">'+lmE(x.text)+'</div><div class="lmmut">'+lmE(x.by||'')+' · '+lmE(lmFmt(x.at))+'</div></div>').join(''):'<div class="lmempty"><b>No notes yet</b><span>Keep track of important details by adding the first note.</span></div>')}
@@ -5814,14 +5814,19 @@ function lmAs(d,L){const mm=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
   +'<h4>Texts ('+(d.texts||[]).length+')</h4>'+((d.texts||[]).length?(d.texts||[]).slice(-10).map(t=>'<div class="lmcard"><div class="lmmut">'+(t.direction==='in'?'They texted':'You texted')+' · '+lmE(lmFmt(t.at))+'</div>'+lmE(t.body)+'</div>').join(''):'<p class="lmmut">No texts yet.</p>')
   +'<h4>Activity</h4>'+((d.activity||[]).length?(d.activity||[]).slice(0,15).map(a=>'<div class="lmcard">'+lmE(a.reason)+'<div class="lmmut">'+lmE(a.by||'')+' · '+lmE(lmFmt(a.at))+'</div></div>').join(''):'<p class="lmmut">No activity yet.</p>')}
 async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return j}catch(_){return {}}}
-async function lmSave(){const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;
+// every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
+function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=String(el.value==null?'':el.value);
+  const cur=k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v})}
+async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
-  if(Object.keys(b).length<2){lmMsg('Nothing to update.');return}
-  lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}
+  const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
+  if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
+  if(Object.keys(b).length>=2){lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}did++}
+  if(!did){lmMsg('Nothing has been changed yet. Type a note, pick a date or edit a field, then press Update.');return}
   LM.changed=true;LM.edit={};await lmLoad();lmMsg('Saved.')}
 document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.value});
-document.addEventListener('change',e=>{if(e.target&&e.target.dataset&&e.target.dataset.f==='stage'&&e.target.closest('#lmdlg'))LM.edit.stage=e.target.value});
+document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg'))LM.edit[f]=e.target.value});
 document.addEventListener('click',async e=>{const dl=document.getElementById('lmdlg');if(!dl||!e.target.closest('#lmdlg'))return;const t=e.target;
   if(t.id==='lmx'||t.id==='lmcn'){dl.close();return}
   if(t.dataset.t){LM.tab=t.dataset.t;lmDraw();return}
@@ -7318,6 +7323,7 @@ async function adminRouteCore(p, request, env, a0) {
       follow = act[0];
     }
     if (typeof b.follow_date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(b.follow_date)) date = b.follow_date;
+    if (p === "/admin/lead" && typeof b.task === "string") follow = clean(b.task, 120); // what the follow-up is for, typed by hand
     const sets = ["stage = ?", "contacted = ?", "follow_up = ?", "follow_up_date = ?"], vals = [stage, stage === "new" ? 0 : 1, follow, date];
     if (moved) sets.push("stage_changed_at = datetime('now')");
     if (p === "/admin/lead") {
