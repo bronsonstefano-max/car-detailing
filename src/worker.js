@@ -3251,14 +3251,17 @@ function drawC(){const l=document.getElementById('clist');
   l.innerHTML=CD.campaigns.map(c=>'<div class="card" data-cid="'+c.id+'"><div class="t"><b>'+$(c.name)+'</b><small><span class="pill">'+$(CSTAT[c.status]||c.status)+'</span>'+(c.status==='scheduled'?fmtT(c.send_at):c.status==='sent'||c.status==='sending'?c.sent+' sent'+(c.failed?', '+c.failed+' failed':''):'')+'</small></div>'+(c.status==='draft'||c.status==='scheduled'?'<button class="btn" data-cedit="'+c.id+'" type="button">Edit</button>':'')+(c.status==='scheduled'||c.status==='sending'?'<button class="btn r" data-ccancel="'+c.id+'" type="button">Cancel</button>':'')+'</div>').join('')||'<p class="note">No campaigns yet.</p>'}
 document.getElementById('clist').addEventListener('click',async e=>{const ed=e.target.closest('[data-cedit]');if(ed){editC(CD.campaigns.find(c=>c.id==ed.dataset.cedit));return}
   const cn=e.target.closest('[data-ccancel]');if(cn){if(!confirm('Cancel this campaign? Texts already sent stay sent.'))return;await fetch('/admin/campaign/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:+cn.dataset.ccancel})});loadC()}});
-document.getElementById('cnew').onclick=()=>editC({id:null,name:'',body:'Hi {first}, ',audience:{stages:[],services:[],days:90},status:'draft'});
+document.getElementById('cnew').onclick=()=>editC({id:null,name:'',body:'Hi {first}, ',audience:{stages:[],services:[],days:0},status:'draft'});
+const OPENS=['new','nocontact','contacted','quoted','aged'];
 function editC(c){EC=JSON.parse(JSON.stringify(c));confirmN=null;const a=EC.audience||{},sv=(a.services&&a.services[0])||'';
+  const CAUD=[['d1','1-2 days'],['d3','3-6 days'],['d7','7+ days'],['d30','30+ days']].concat(D.stages.filter(s=>!OPENS.includes(s[0])).map(s=>[s[0],s[1]]));
+  const sel=new Set();(a.stages||[]).forEach(x=>{if(OPENS.includes(x)){['d1','d3','d7','d30'].forEach(k=>sel.add(k))}else sel.add(x)});
   const cd=document.getElementById('cdlg');
   cd.innerHTML='<div class="rb"><h3>'+(EC.id?'Edit campaign':'New promotional campaign')+'</h3>'
   +'<div><label>Name</label><input type="text" id="cn" maxlength="80" value="'+$(EC.name)+'"></div>'
   +'<div><label>Message</label><textarea id="cb" rows="5" maxlength="600">'+$(EC.body)+'</textarea><div class="chips" style="margin-top:6px">'+FIELDS.filter(f=>f!=='appointment'&&f!=='review').map(f=>'<button type="button" data-cf="'+f+'">{'+f+'}</button>').join('')+'</div><div class="cnt" id="cc"></div><p class="note" style="margin:4px 0 0">&ldquo;Reply STOP to opt out.&rdquo; is added automatically if the message does not already say it.</p></div>'
   +'<div><label>Preview</label><div class="prev" id="cp"></div></div>'
-  +'<div><label>Who gets it</label><div class="row">'+D.stages.map(s=>'<label class="chk"><input type="checkbox" class="cst" value="'+s[0]+'"'+((a.stages||[]).includes(s[0])?' checked':'')+'> '+$(s[1])+'</label>').join('')+'</div><p class="note" style="margin:4px 0 0">None ticked means every stage except Lost.</p></div>'
+  +'<div><label>Who gets it</label><div class="row">'+CAUD.map(s=>'<label class="chk"><input type="checkbox" class="cst" value="'+s[0]+'"'+(sel.has(s[0])?' checked':'')+'> '+$(s[1])+'</label>').join('')+'</div><p class="note" style="margin:4px 0 0">The same groups as the Pipeline. The first four are leads still open (not yet booked), by how long ago they came in. None ticked means everyone except NO.</p></div>'
   +'<div class="row"><div style="flex:1;min-width:150px"><label>Service</label><select id="csv"><option value="">Any service</option><option value="tint"'+(sv==='tint'?' selected':'')+'>Tint</option><option value="coat"'+(sv==='coat'?' selected':'')+'>Ceramic coating</option></select></div><div style="flex:1;min-width:150px"><label>Lead came in</label><select id="cdy">'+[[0,'Any time'],[30,'Last 30 days'],[90,'Last 90 days'],[180,'Last 6 months'],[365,'Last year']].map(x=>'<option value="'+x[0]+'"'+((+a.days||0)===x[0]?' selected':'')+'>'+x[1]+'</option>').join('')+'</select></div></div>'
   +'<div class="row"><button type="button" class="btn" id="ccount">Count who will get it</button><span id="cres" class="note"></span></div>'
   +'<div><label>When</label><label class="chk"><input type="radio" name="cm" value="draft" checked> Save as a draft</label><label class="chk"><input type="radio" name="cm" value="now"> Send now (Monday to Saturday, 9 AM to 6 PM Eastern; otherwise it starts at the next opening)</label><label class="chk"><input type="radio" name="cm" value="schedule"> Schedule it</label><input type="datetime-local" id="cat" style="margin-top:6px;display:none"></div>'
@@ -3285,16 +3288,33 @@ loadC();
 
 // ---- Promotional campaigns (blasts): one-off texts to a chosen group. Every lead with a phone number is eligible (they have all agreed),
 // only Monday to Saturday 9 AM to 6 PM Eastern, never to a number that replied STOP, and every one ends with the opt-out line.
+// "Who gets it" uses the same groups as the Pipeline board: leads still open (new, not contacted, contacted, quote sent, 7 day +) are grouped by how long ago they came in,
+// the later steps are real stages. A campaign saved before that change lists the old open stages: those mean "open leads of any age".
+const OPEN_STAGES = ["new", "nocontact", "contacted", "quoted", "aged"];
+const AGE_COLS = { d1: [0, 2], d3: [3, 6], d7: [7, 29], d30: [30, 1e9] };
 async function campaignAudience(env, aud, limit = 5000) {
   const a = aud || {};
-  const stages = (Array.isArray(a.stages) ? a.stages : []).filter(x => STAGE_KEYS.includes(x));
-  const useStages = stages.length ? stages : STAGE_KEYS.filter(x => x !== "lost");
+  const picked = (Array.isArray(a.stages) ? a.stages : []).filter(x => STAGE_KEYS.includes(x) || AGE_COLS[x]);
+  const ages = picked.filter(x => AGE_COLS[x]), legacyOpen = picked.some(x => OPEN_STAGES.includes(x)), later = picked.filter(x => STAGE_KEYS.includes(x) && !OPEN_STAGES.includes(x));
+  const stageParams = [];
+  let stageSql;
+  if (!picked.length) { const all = STAGE_KEYS.filter(x => x !== "lost"); stageSql = `l.stage IN (${all.map(() => "?").join(",")})`; stageParams.push(...all); }
+  else {
+    const parts = [];
+    if (later.length) { parts.push(`l.stage IN (${later.map(() => "?").join(",")})`); stageParams.push(...later); }
+    if (legacyOpen || ages.length) {
+      const dayN = "CAST(julianday('now') - julianday(l.created_at) AS INTEGER)";
+      const ageSql = legacyOpen ? "" : " AND (" + ages.map(k => `(${dayN} >= ${AGE_COLS[k][0]}${AGE_COLS[k][1] < 1e9 ? ` AND ${dayN} <= ${AGE_COLS[k][1]}` : ""})`).join(" OR ") + ")";
+      parts.push(`(l.stage IN (${OPEN_STAGES.map(() => "?").join(",")})${ageSql})`); stageParams.push(...OPEN_STAGES);
+    }
+    stageSql = "(" + parts.join(" OR ") + ")";
+  }
   const svc = (Array.isArray(a.services) ? a.services : []).map(x => String(x).toLowerCase().replace(/[%_]/g, "")).filter(Boolean).slice(0, 5);
   const days = Number(a.days) > 0 ? Math.min(3650, Math.floor(Number(a.days))) : 0;
   const rows = (await env.DB.prepare(`SELECT l.id, l.name, l.phone, l.service, l.year, l.make, l.model FROM leads l
       WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != ''
-        AND l.stage IN (${useStages.map(() => "?").join(",")})${days ? " AND l.created_at >= datetime('now', ?)" : ""}${svc.length ? " AND (" + svc.map(() => "LOWER(l.service) LIKE ?").join(" OR ") + ")" : ""}
-      ORDER BY l.id LIMIT ${limit}`).bind(...useStages, ...(days ? [`-${days} days`] : []), ...svc.map(x => "%" + x + "%")).all()).results || [];
+        AND ${stageSql}${days ? " AND l.created_at >= datetime('now', ?)" : ""}${svc.length ? " AND (" + svc.map(() => "LOWER(l.service) LIKE ?").join(" OR ") + ")" : ""}
+      ORDER BY l.id LIMIT ${limit}`).bind(...stageParams, ...(days ? [`-${days} days`] : []), ...svc.map(x => "%" + x + "%")).all()).results || [];
   const out = new Set(((await env.DB.prepare("SELECT phone FROM sms_optout").all()).results || []).map(x => x.phone));
   const seen = new Set();
   return rows.filter(r => { const d = last10(r.phone); if (d.length < 10 || out.has(d) || seen.has(d)) return false; seen.add(d); return true; });
@@ -3359,7 +3379,7 @@ async function saveCampaign(env, b) {
   const bad = (body.match(/\{(\w+)\}/g) || []).map(x => x.slice(1, -1)).find(k => !AUTO_FIELDS.includes(k));
   if (bad) return json({ success: false, message: `{${bad}} is not a merge field. Use: ${AUTO_FIELDS.map(x => "{" + x + "}").join(" ")}` }, 400);
   const au = b.audience || {};
-  const audience = { stages: (Array.isArray(au.stages) ? au.stages : []).filter(x => STAGE_KEYS.includes(x)), services: (Array.isArray(au.services) ? au.services : []).map(x => clean(x, 40)).filter(Boolean).slice(0, 5), days: Math.max(0, Math.min(3650, Math.floor(Number(au.days)) || 0)) };
+  const audience = { stages: (Array.isArray(au.stages) ? au.stages : []).filter(x => STAGE_KEYS.includes(x) || AGE_COLS[x]), services: (Array.isArray(au.services) ? au.services : []).map(x => clean(x, 40)).filter(Boolean).slice(0, 5), days: Math.max(0, Math.min(3650, Math.floor(Number(au.days)) || 0)) };
   let id = Number.isInteger(b.id) ? b.id : null, status = "draft", sendAt = null;
   if (id) { const cur = await env.DB.prepare("SELECT status FROM campaigns WHERE id = ?").bind(id).first(); if (!cur) id = null; else if (!["draft", "scheduled"].includes(cur.status)) return json({ success: false, message: "This campaign already started, so it can't be edited." }, 400); }
   if (b.mode === "now" || b.mode === "schedule") {
@@ -5779,9 +5799,9 @@ function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet(
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
   +'<h4>'+(has?'Reschedule':'New appointment')+'</h4><div class="lmg"><div><label>Date and time</label><input data-f="appt" type="datetime-local" value="'+lmE(at)+'"></div><div><label>Price ($)</label><input data-f="price" type="number" value="'+lmE(pr)+'"></div></div>'
   +'<div style="margin-top:12px"><button type="button" class="lmgo" id="lmbook">'+(has?'Save new time':'Book it')+'</button></div><p class="lmmut" style="margin-top:8px">Booking moves the lead to Deposit collected, sets the reminder text and adds the job to the calendar.</p>'}
-function lmTk(d,L){const fd=lmGet('follow_date',L.follow_up_date||'');
-  return '<h4>Follow-up</h4><div class="lmcard"><b>'+lmE(L.follow_up||'No follow-up set')+'</b><div class="lmmut">'+(fd?'Due '+lmE(fd):'Pick a day so this lead is not forgotten.')+'</div></div>'
-  +'<div class="lmg" style="margin-top:12px"><div><label>Follow up on</label><input data-f="follow_date" type="date" value="'+lmE(fd)+'"></div><div><label>Quick set</label><div class="lmq"><button type="button" data-q="1">Tomorrow</button><button type="button" data-q="2">In 2 days</button><button type="button" data-q="7">Next week</button><button type="button" data-q="0">Clear</button></div></div></div><p class="lmmut" style="margin-top:8px">Press Update to save. Call results you pick after a call also set the next follow-up for you.</p>'}
+function lmTk(d,L){const fd=lmGet('follow_date',L.follow_up_date||''),tk=lmGet('task',L.follow_up||'');
+  return '<h4>Follow-up</h4><div class="lmcard"><b>'+lmE(L.follow_up||(L.follow_up_date?'Follow up':'No follow-up set'))+'</b><div class="lmmut">'+(L.follow_up_date?'Due '+lmE(L.follow_up_date):'Pick a day so this lead is not forgotten.')+'</div></div>'
+  +'<div class="lmg" style="margin-top:12px"><div style="grid-column:1/-1"><label>What to do</label><input data-f="task" type="text" maxlength="120" placeholder="Call back about the quote" value="'+lmE(tk)+'"></div><div><label>Follow up on</label><input data-f="follow_date" type="date" value="'+lmE(fd)+'"></div><div><label>Quick set</label><div class="lmq"><button type="button" data-q="1">Tomorrow</button><button type="button" data-q="2">In 2 days</button><button type="button" data-q="7">Next week</button><button type="button" data-q="0">Clear</button></div></div></div><p class="lmmut" style="margin-top:8px">Press Update to save. Call results you pick after a call also set the next follow-up for you.</p>'}
 function lmNt(d,L){const n=d.notes||[];
   return '<h4>Add a note</h4><textarea id="lmnote" rows="3" placeholder="What was said, what the lead cares about..."></textarea><div style="margin-top:8px"><button type="button" class="lmgo" id="lmnadd">Add note</button></div><h4>Notes ('+n.length+')</h4>'
   +(n.length?n.map(x=>'<div class="lmcard"><div class="lmpre">'+lmE(x.text)+'</div><div class="lmmut">'+lmE(x.by||'')+' · '+lmE(lmFmt(x.at))+'</div></div>').join(''):'<div class="lmempty"><b>No notes yet</b><span>Keep track of important details by adding the first note.</span></div>')}
@@ -5794,14 +5814,19 @@ function lmAs(d,L){const mm=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
   +'<h4>Texts ('+(d.texts||[]).length+')</h4>'+((d.texts||[]).length?(d.texts||[]).slice(-10).map(t=>'<div class="lmcard"><div class="lmmut">'+(t.direction==='in'?'They texted':'You texted')+' · '+lmE(lmFmt(t.at))+'</div>'+lmE(t.body)+'</div>').join(''):'<p class="lmmut">No texts yet.</p>')
   +'<h4>Activity</h4>'+((d.activity||[]).length?(d.activity||[]).slice(0,15).map(a=>'<div class="lmcard">'+lmE(a.reason)+'<div class="lmmut">'+lmE(a.by||'')+' · '+lmE(lmFmt(a.at))+'</div></div>').join(''):'<p class="lmmut">No activity yet.</p>')}
 async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return j}catch(_){return {}}}
-async function lmSave(){const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;
+// every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
+function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=String(el.value==null?'':el.value);
+  const cur=k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v})}
+async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
-  if(Object.keys(b).length<2){lmMsg('Nothing to update.');return}
-  lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}
+  const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
+  if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
+  if(Object.keys(b).length>=2){lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}did++}
+  if(!did){lmMsg('Nothing has been changed yet. Type a note, pick a date or edit a field, then press Update.');return}
   LM.changed=true;LM.edit={};await lmLoad();lmMsg('Saved.')}
 document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.value});
-document.addEventListener('change',e=>{if(e.target&&e.target.dataset&&e.target.dataset.f==='stage'&&e.target.closest('#lmdlg'))LM.edit.stage=e.target.value});
+document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg'))LM.edit[f]=e.target.value});
 document.addEventListener('click',async e=>{const dl=document.getElementById('lmdlg');if(!dl||!e.target.closest('#lmdlg'))return;const t=e.target;
   if(t.id==='lmx'||t.id==='lmcn'){dl.close();return}
   if(t.dataset.t){LM.tab=t.dataset.t;lmDraw();return}
@@ -7298,6 +7323,7 @@ async function adminRouteCore(p, request, env, a0) {
       follow = act[0];
     }
     if (typeof b.follow_date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(b.follow_date)) date = b.follow_date;
+    if (p === "/admin/lead" && typeof b.task === "string") follow = clean(b.task, 120); // what the follow-up is for, typed by hand
     const sets = ["stage = ?", "contacted = ?", "follow_up = ?", "follow_up_date = ?"], vals = [stage, stage === "new" ? 0 : 1, follow, date];
     if (moved) sets.push("stage_changed_at = datetime('now')");
     if (p === "/admin/lead") {

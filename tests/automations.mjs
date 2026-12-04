@@ -38,9 +38,16 @@ run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_c
 await tick();
 eq("an appointment booked before the switch still gets its reminder", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=503`])[0][0][0] > 0, true);
 eq("and the old new-lead follow-up still skips that lead", run([`SELECT COUNT(*) FROM automation_runs r JOIN automations a ON a.id=r.automation_id WHERE r.lead_id=503 AND a.kind='sequence'`])[0][0][0], 0);
-// old leads stay in the audience for promotional campaigns (one-off blasts are not touched by the automation start time)
+// promotional blasts use the Pipeline's groups: open leads by age (d1 1-2 days, d3 3-6, d7 7+, d30 30+), later steps as real stages; old saved campaigns still work
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (504,'quote','Ten Days Old','3055500504','Window Tint','contacted',400,datetime('now','-10 days'),1)`]);
 const ck = readFileSync(join(D, "cj"), "utf8").split("\n").map(l => l.split("\t")).find(c => c[5] === "dd_session"), cookie = ck ? "dd_session=" + ck[6] : "";
-const pv = await (await fetch(`http://localhost:${PORT}/admin/campaigns/preview`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ audience: {} }) })).json();
-eq("older leads are still in a promotional blast's audience", [pv.success, pv.count], [true, 3]);
+const count = async stages => (await (await fetch(`http://localhost:${PORT}/admin/campaigns/preview`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ audience: { stages } }) })).json()).count;
+eq("no groups ticked: everyone except NO, old leads included", await count([]), 4);
+eq("1-2 days: open leads that came in the last two days", await count(["d1"]), 2);
+eq("3-6 days: nobody here", await count(["d3"]), 0);
+eq("7+ days: the 10-day-old open lead", await count(["d7"]), 1);
+eq("Deposit collected is a real stage", await count(["booked"]), 1);
+eq("an older saved campaign listing an open stage still means open leads of any age", await count(["new"]), 3);
+eq("age groups and stages combine", await count(["d1", "booked"]), 3);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);
