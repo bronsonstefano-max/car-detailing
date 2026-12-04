@@ -3180,7 +3180,7 @@ ${bnav("automations", tc, true)}
 <p class="note">Automations text leads who ticked the text-message box, in order, on the timing you set. They never text before 8 AM or after 9 PM Eastern, skip anyone who replied STOP, and can stop when the lead replies.</p>
 <div id="list" style="display:flex;flex-direction:column;gap:10px"></div>
 <div class="top" style="margin-top:14px"><h2 style="margin:0">Promotional campaigns</h2><button class="btn g" id="cnew" type="button">+ New promotional campaign</button></div>
-<p class="note">One-off promotional texts to a group you choose. They go Monday to Saturday, 9 AM to 6 PM Eastern, never to a number that replied STOP, and each one ends with &ldquo;Reply STOP to opt out.&rdquo;</p>
+<p class="note">One-off promotional texts to a group you choose. They go Monday to Saturday, 9 AM to 6 PM Eastern, never to a number that replied STOP. Nothing is added to your message, so put any opt-out line in it yourself.</p>
 <div id="clist" style="display:flex;flex-direction:column;gap:10px"></div>
 <h2>Recent sends</h2>
 <div class="tbw"><table class="tb" id="log"></table></div>
@@ -3260,7 +3260,7 @@ function editC(c){EC=JSON.parse(JSON.stringify(c));confirmN=null;const a=EC.audi
   const cd=document.getElementById('cdlg');
   cd.innerHTML='<div class="rb"><h3>'+(EC.id?'Edit campaign':'New promotional campaign')+'</h3>'
   +'<div><label>Name</label><input type="text" id="cn" maxlength="80" value="'+$(EC.name)+'"></div>'
-  +'<div><label>Message</label><textarea id="cb" rows="5" maxlength="600">'+$(EC.body)+'</textarea><div class="chips" style="margin-top:6px">'+FIELDS.filter(f=>f!=='appointment'&&f!=='review').map(f=>'<button type="button" data-cf="'+f+'">{'+f+'}</button>').join('')+'</div><div class="cnt" id="cc"></div><p class="note" style="margin:4px 0 0">&ldquo;Reply STOP to opt out.&rdquo; is added automatically if the message does not already say it.</p></div>'
+  +'<div><label>Message</label><textarea id="cb" rows="5" maxlength="600">'+$(EC.body)+'</textarea><div class="chips" style="margin-top:6px">'+FIELDS.filter(f=>f!=='appointment'&&f!=='review').map(f=>'<button type="button" data-cf="'+f+'">{'+f+'}</button>').join('')+'</div><div class="cnt" id="cc"></div><div class="note" id="cww" style="color:#e0b04a"></div><p class="note" style="margin:4px 0 0">Your message is sent exactly as written. Nothing is added to it.</p></div>'
   +'<div><label>Preview</label><div class="prev" id="cp"></div></div>'
   +'<div><label>Who gets it</label><div class="row">'+CAUD.map(s=>'<label class="chk"><input type="checkbox" class="cst" value="'+s[0]+'"'+(sel.has(s[0])?' checked':'')+'> '+$(s[1])+'</label>').join('')+'</div><p class="note" style="margin:4px 0 0">The same groups as the Pipeline. The first four are leads still open (not yet booked), by how long ago they came in. None ticked means everyone except NO.</p></div>'
   +'<div class="row"><div style="flex:1;min-width:150px"><label>Service</label><select id="csv"><option value="">Any service</option><option value="tint"'+(sv==='tint'?' selected':'')+'>Tint</option><option value="coat"'+(sv==='coat'?' selected':'')+'>Ceramic coating</option></select></div><div style="flex:1;min-width:150px"><label>Lead came in</label><select id="cdy">'+[[0,'Any time'],[30,'Last 30 days'],[90,'Last 90 days'],[180,'Last 6 months'],[365,'Last year']].map(x=>'<option value="'+x[0]+'"'+((+a.days||0)===x[0]?' selected':'')+'>'+x[1]+'</option>').join('')+'</select></div></div>'
@@ -3271,7 +3271,7 @@ function editC(c){EC=JSON.parse(JSON.stringify(c));confirmN=null;const a=EC.audi
   cwire();cupd();cd.showModal()}
 function dripEst(n){const b=+document.getElementById('cbn').value||20,g=+document.getElementById('cgp').value||15,mins=Math.max(0,Math.ceil(n/b)-1)*g;return 'Sent '+b+' every '+g+' minutes: '+(mins<1?'all in the first batch':'about '+(mins<90?mins+' minutes':(Math.round(mins/6)/10)+' hours')+' from the first text')}
 function caud(){const sv=document.getElementById('csv').value;return{stages:[].map.call(document.querySelectorAll('.cst:checked'),x=>x.value),services:sv?[sv]:[],days:+document.getElementById('cdy').value||0}}
-function cupd(){const t=document.getElementById('cb').value,n=t.length;document.getElementById('cc').textContent=n+' characters'+(n>160?' (about '+Math.ceil(n/153)+' text segments)':'');let p=sample(t);if(!/stop/i.test(p))p+='\\n\\nReply STOP to opt out.';document.getElementById('cp').textContent=p}
+function cupd(){const t=document.getElementById('cb').value,n=t.length;document.getElementById('cc').textContent=n+' characters'+(n>160?' (about '+Math.ceil(n/153)+' text segments)':'');document.getElementById('cp').textContent=sample(t);const w=document.getElementById('cww');if(w)w.textContent=/stop/i.test(t)?'':'Heads up: this message has no opt-out line. People who reply STOP are still removed automatically.'}
 function cwire(){const cd=document.getElementById('cdlg');
   document.getElementById('ccx').onclick=()=>cd.close();
   cd.addEventListener('click',e=>{const f=e.target.closest('[data-cf]');if(f){const ta=document.getElementById('cb'),t='{'+f.dataset.cf+'}',s=ta.selectionStart==null?ta.value.length:ta.selectionStart;ta.value=ta.value.slice(0,s)+t+ta.value.slice(ta.selectionEnd==null?s:ta.selectionEnd);ta.focus();ta.selectionStart=ta.selectionEnd=s+t.length;cupd()}});
@@ -3322,7 +3322,6 @@ async function campaignAudience(env, aud, limit = 5000) {
   const seen = new Set();
   return rows.filter(r => { const d = last10(r.phone); if (d.length < 10 || out.has(d) || seen.has(d)) return false; seen.add(d); return true; });
 }
-const CAMPAIGN_TAIL = "Reply STOP to opt out.";
 async function runCampaigns(env) {
   if (!env.DB || !autoMode(env) || !quietHoursOk(env)) return;
   if (env.AUTO_DIAL_ANYTIME !== "1" && !inBusinessHours()) return; // promotions only Monday to Saturday, 9 AM to 6 PM
@@ -3344,7 +3343,6 @@ async function runCampaigns(env) {
     if (!claim.meta || !claim.meta.changes) continue;
     let body = renderAuto(c.body, l, env);
     if (/\{\w+\}/.test(body)) { await env.DB.prepare("UPDATE campaign_sends SET status = 'skipped: unknown merge field' WHERE campaign_id = ? AND lead_id = ?").bind(c.id, l.id).run(); continue; }
-    if (!/stop/i.test(body)) body += "\n\n" + CAMPAIGN_TAIL;
     const res = await sendLeadText(env, l, body, { auto: true, label: "Campaign: " + c.name }).catch(e => ({ ok: false, message: String((e && e.message) || e) }));
     await env.DB.prepare("UPDATE campaign_sends SET status = ? WHERE campaign_id = ? AND lead_id = ?").bind(res.ok ? "sent" : "failed: " + String(res.message || "").slice(0, 80), c.id, l.id).run();
     n++;
@@ -3407,7 +3405,6 @@ async function campaignTest(env, b) {
   let body = renderAuto(String(b.body || ""), { name: "Alex Rivera", service: "Window Tint", year: "2023", make: "Tesla", model: "Model Y", appt_at: "" }, env);
   if (!body) return json({ success: false, message: "Write the message first." }, 400);
   if (/\{\w+\}/.test(body)) return json({ success: false, message: "The message has a merge field that doesn't exist." }, 400);
-  if (!/stop/i.test(body)) body += "\n\n" + CAMPAIGN_TAIL;
   const form = new URLSearchParams({ To: e164(env.AGENT_PHONE_BRONSON), Body: "TEST: " + body });
   if (env.TWILIO_MESSAGING_SERVICE) form.set("MessagingServiceSid", env.TWILIO_MESSAGING_SERVICE); else form.set("From", env.TWILIO_FROM);
   try {
