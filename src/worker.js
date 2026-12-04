@@ -205,6 +205,7 @@ async function ensureTableRun(db) {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_leads_call_id ON leads(call_id)"),
   ]);
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN from_num TEXT").run().catch(() => {});
+  for (const col of ["batch INTEGER", "gap_min INTEGER", "last_batch_at TEXT"]) await db.prepare("ALTER TABLE campaigns ADD COLUMN " + col).run().catch(() => {}); // blast drip: texts per batch, minutes between batches
   await db.prepare("ALTER TABLE leads ADD COLUMN lost_reason TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN tw_status TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN talk INTEGER").run().catch(() => {});
@@ -3263,10 +3264,12 @@ function editC(c){EC=JSON.parse(JSON.stringify(c));confirmN=null;const a=EC.audi
   +'<div><label>Preview</label><div class="prev" id="cp"></div></div>'
   +'<div><label>Who gets it</label><div class="row">'+CAUD.map(s=>'<label class="chk"><input type="checkbox" class="cst" value="'+s[0]+'"'+(sel.has(s[0])?' checked':'')+'> '+$(s[1])+'</label>').join('')+'</div><p class="note" style="margin:4px 0 0">The same groups as the Pipeline. The first four are leads still open (not yet booked), by how long ago they came in. None ticked means everyone except NO.</p></div>'
   +'<div class="row"><div style="flex:1;min-width:150px"><label>Service</label><select id="csv"><option value="">Any service</option><option value="tint"'+(sv==='tint'?' selected':'')+'>Tint</option><option value="coat"'+(sv==='coat'?' selected':'')+'>Ceramic coating</option></select></div><div style="flex:1;min-width:150px"><label>Lead came in</label><select id="cdy">'+[[0,'Any time'],[30,'Last 30 days'],[90,'Last 90 days'],[180,'Last 6 months'],[365,'Last year']].map(x=>'<option value="'+x[0]+'"'+((+a.days||0)===x[0]?' selected':'')+'>'+x[1]+'</option>').join('')+'</select></div></div>'
+  +'<div class="row"><div style="flex:1;min-width:150px"><label>Texts per batch</label><select id="cbn">'+[10,20,30,50].map(x=>'<option value="'+x+'"'+((EC.batch||20)===x?' selected':'')+'>'+x+'</option>').join('')+'</select></div><div style="flex:1;min-width:150px"><label>Wait between batches</label><select id="cgp">'+[[5,'5 minutes'],[10,'10 minutes'],[15,'15 minutes'],[30,'30 minutes'],[60,'1 hour']].map(x=>'<option value="'+x[0]+'"'+(((EC.gap_min==null?15:EC.gap_min))===x[0]?' selected':'')+'>'+x[1]+'</option>').join('')+'</select></div></div><p class="note" style="margin:0">A drip, not a blast: each batch goes out, then it waits before the next. It only sends Monday to Saturday, 9 AM to 6 PM Eastern, and picks up the next morning if it runs past 6.</p>'
   +'<div class="row"><button type="button" class="btn" id="ccount">Count who will get it</button><span id="cres" class="note"></span></div>'
   +'<div><label>When</label><label class="chk"><input type="radio" name="cm" value="draft" checked> Save as a draft</label><label class="chk"><input type="radio" name="cm" value="now"> Send now (Monday to Saturday, 9 AM to 6 PM Eastern; otherwise it starts at the next opening)</label><label class="chk"><input type="radio" name="cm" value="schedule"> Schedule it</label><input type="datetime-local" id="cat" style="margin-top:6px;display:none"></div>'
   +'<div class="err" id="cer"></div><div class="acts"><button type="button" class="btn" id="ctest" style="margin-right:auto">Send a test to my phone</button><button type="button" class="btn" id="ccx">Cancel</button><button type="button" class="btn g" id="csave">Save</button></div></div>';
   cwire();cupd();cd.showModal()}
+function dripEst(n){const b=+document.getElementById('cbn').value||20,g=+document.getElementById('cgp').value||15,mins=Math.max(0,Math.ceil(n/b)-1)*g;return 'Sent '+b+' every '+g+' minutes: '+(mins<1?'all in the first batch':'about '+(mins<90?mins+' minutes':(Math.round(mins/6)/10)+' hours')+' from the first text')}
 function caud(){const sv=document.getElementById('csv').value;return{stages:[].map.call(document.querySelectorAll('.cst:checked'),x=>x.value),services:sv?[sv]:[],days:+document.getElementById('cdy').value||0}}
 function cupd(){const t=document.getElementById('cb').value,n=t.length;document.getElementById('cc').textContent=n+' characters'+(n>160?' (about '+Math.ceil(n/153)+' text segments)':'');let p=sample(t);if(!/stop/i.test(p))p+='\\n\\nReply STOP to opt out.';document.getElementById('cp').textContent=p}
 function cwire(){const cd=document.getElementById('cdlg');
@@ -3274,11 +3277,11 @@ function cwire(){const cd=document.getElementById('cdlg');
   cd.addEventListener('click',e=>{const f=e.target.closest('[data-cf]');if(f){const ta=document.getElementById('cb'),t='{'+f.dataset.cf+'}',s=ta.selectionStart==null?ta.value.length:ta.selectionStart;ta.value=ta.value.slice(0,s)+t+ta.value.slice(ta.selectionEnd==null?s:ta.selectionEnd);ta.focus();ta.selectionStart=ta.selectionEnd=s+t.length;cupd()}});
   document.getElementById('cb').oninput=cupd;
   cd.querySelectorAll('input[name=cm]').forEach(r=>r.onchange=()=>{const m=cd.querySelector('input[name=cm]:checked').value;document.getElementById('cat').style.display=m==='schedule'?'':'none';document.getElementById('csave').textContent=m==='draft'?'Save':m==='now'?'Send now':'Schedule';confirmN=null});
-  document.getElementById('ccount').onclick=async()=>{const el=document.getElementById('cres');el.textContent='Counting...';const r=await fetch('/admin/campaigns/preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({audience:caud()})});const j=await r.json().catch(()=>({}));el.textContent=j.success?(j.count?j.count+' lead'+(j.count===1?'':'s')+' will get it (for example '+j.sample.join(', ')+').':'Nobody matches that group.'):'Could not count.'};
+  document.getElementById('ccount').onclick=async()=>{const el=document.getElementById('cres');el.textContent='Counting...';const r=await fetch('/admin/campaigns/preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({audience:caud()})});const j=await r.json().catch(()=>({}));el.textContent=j.success?(j.count?j.count+' lead'+(j.count===1?'':'s')+' will get it (for example '+j.sample.join(', ')+'). '+dripEst(j.count)+'.':'Nobody matches that group.'):'Could not count.'};
   document.getElementById('ctest').onclick=async()=>{const er=document.getElementById('cer');er.textContent='';const r=await fetch('/admin/campaign/test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({body:document.getElementById('cb').value})});const j=await r.json().catch(()=>({}));er.style.color=j.success?'#9fe29f':'#ff8a8a';er.textContent=j.success?'Test sent to your phone.':(j.message||'Could not send the test.')};
   document.getElementById('csave').onclick=async()=>{const er=document.getElementById('cer');er.style.color='';er.textContent='';const m=cd.querySelector('input[name=cm]:checked').value;
     if(m!=='draft'&&confirmN===null){const r=await fetch('/admin/campaigns/preview',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({audience:caud()})});const j=await r.json().catch(()=>({}));confirmN=j.count||0;if(!confirmN){er.textContent='Nobody matches that group.';confirmN=null;return}document.getElementById('csave').textContent='Confirm: text '+confirmN+' lead'+(confirmN===1?'':'s');er.textContent='Press again to confirm. This sends real texts.';return}
-    const body={id:EC.id,name:document.getElementById('cn').value,body:document.getElementById('cb').value,audience:caud(),mode:m,send_at:document.getElementById('cat').value};
+    const body={id:EC.id,name:document.getElementById('cn').value,body:document.getElementById('cb').value,audience:caud(),mode:m,send_at:document.getElementById('cat').value,batch:+document.getElementById('cbn').value,gap_min:+document.getElementById('cgp').value};
     const r=await fetch('/admin/campaign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.success){er.textContent=j.message||'Could not save.';confirmN=null;return}cd.close();loadC()}}
 loadC();
@@ -3331,8 +3334,12 @@ async function runCampaigns(env) {
   const people = await campaignAudience(env, aud);
   const done = new Set(((await env.DB.prepare("SELECT lead_id FROM campaign_sends WHERE campaign_id = ?").bind(c.id).all()).results || []).map(x => x.lead_id));
   const todo = people.filter(l => !done.has(l.id));
+  // a drip: one batch (default 20 texts), then a wait (default 15 minutes) before the next, never all at once
+  const batch = Math.max(1, Math.min(50, Number(c.batch) || 20)), gap = c.gap_min == null ? 15 : Math.max(1, Math.min(240, Number(c.gap_min) || 15));
+  if (c.last_batch_at && Date.now() < Date.parse(String(c.last_batch_at).replace(" ", "T") + "Z") + gap * 60000) return;
   let n = 0;
-  for (const l of todo.slice(0, 20)) { // a steady trickle, well inside carrier throughput limits
+  if (todo.length) await env.DB.prepare("UPDATE campaigns SET last_batch_at = datetime('now') WHERE id = ?").bind(c.id).run();
+  for (const l of todo.slice(0, batch)) {
     const claim = await env.DB.prepare("INSERT OR IGNORE INTO campaign_sends (campaign_id, lead_id, status) VALUES (?,?,'sending')").bind(c.id, l.id).run();
     if (!claim.meta || !claim.meta.changes) continue;
     let body = renderAuto(c.body, l, env);
@@ -3346,7 +3353,7 @@ async function runCampaigns(env) {
 }
 async function campaignsData(env) {
   await ensureTable(env.DB);
-  const rows = (await env.DB.prepare(`SELECT c.id, c.name, c.body, c.audience, c.status, c.send_at, c.created_at, c.finished_at,
+  const rows = (await env.DB.prepare(`SELECT c.id, c.name, c.body, c.audience, c.status, c.send_at, c.created_at, c.finished_at, c.batch, c.gap_min,
       (SELECT COUNT(*) FROM campaign_sends s WHERE s.campaign_id = c.id AND s.status = 'sent') sent,
       (SELECT COUNT(*) FROM campaign_sends s WHERE s.campaign_id = c.id AND s.status LIKE 'failed%') failed
     FROM campaigns c ORDER BY c.id DESC LIMIT 50`).all()).results || [];
@@ -3380,6 +3387,7 @@ async function saveCampaign(env, b) {
   if (bad) return json({ success: false, message: `{${bad}} is not a merge field. Use: ${AUTO_FIELDS.map(x => "{" + x + "}").join(" ")}` }, 400);
   const au = b.audience || {};
   const audience = { stages: (Array.isArray(au.stages) ? au.stages : []).filter(x => STAGE_KEYS.includes(x) || AGE_COLS[x]), services: (Array.isArray(au.services) ? au.services : []).map(x => clean(x, 40)).filter(Boolean).slice(0, 5), days: Math.max(0, Math.min(3650, Math.floor(Number(au.days)) || 0)) };
+  const batch = Math.max(1, Math.min(50, Math.floor(Number(b.batch)) || 20)), gap = Math.max(1, Math.min(240, Math.floor(Number(b.gap_min)) || 15));
   let id = Number.isInteger(b.id) ? b.id : null, status = "draft", sendAt = null;
   if (id) { const cur = await env.DB.prepare("SELECT status FROM campaigns WHERE id = ?").bind(id).first(); if (!cur) id = null; else if (!["draft", "scheduled"].includes(cur.status)) return json({ success: false, message: "This campaign already started, so it can't be edited." }, 400); }
   if (b.mode === "now" || b.mode === "schedule") {
@@ -3388,8 +3396,8 @@ async function saveCampaign(env, b) {
     if (b.mode === "now") status = "sending";
     else { const at = etLocalToUtc(b.send_at); if (!at || at.getTime() < Date.now() - 60000) return json({ success: false, message: "Pick a date and time in the future." }, 400); status = "scheduled"; sendAt = sqlUtc(at); }
   }
-  if (id) await env.DB.prepare("UPDATE campaigns SET name = ?, body = ?, audience = ?, status = ?, send_at = ? WHERE id = ?").bind(name, body, JSON.stringify(audience), status, sendAt, id).run();
-  else { const ins = await env.DB.prepare("INSERT INTO campaigns (name, body, audience, status, send_at) VALUES (?,?,?,?,?)").bind(name, body, JSON.stringify(audience), status, sendAt).run(); id = ins.meta && ins.meta.last_row_id; }
+  if (id) await env.DB.prepare("UPDATE campaigns SET name = ?, body = ?, audience = ?, status = ?, send_at = ?, batch = ?, gap_min = ? WHERE id = ?").bind(name, body, JSON.stringify(audience), status, sendAt, batch, gap, id).run();
+  else { const ins = await env.DB.prepare("INSERT INTO campaigns (name, body, audience, status, send_at, batch, gap_min) VALUES (?,?,?,?,?,?,?)").bind(name, body, JSON.stringify(audience), status, sendAt, batch, gap).run(); id = ins.meta && ins.meta.last_row_id; }
   return json({ success: true, id, status });
 }
 // a test goes only to the owner's own phone (AGENT_PHONE_BRONSON), never to a lead
