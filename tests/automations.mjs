@@ -38,6 +38,11 @@ run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_c
 await tick();
 eq("a window tint lead is not sent the ceramic coating intro", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=505`])[0][0][0], 0);
 eq("the existing lead is still left alone", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=501`])[0][0][0], 0);
+// 48 hours later the third text goes out (time is moved back to test it)
+run([`UPDATE leads SET created_at=datetime('now','-49 hours') WHERE id=502`, `UPDATE automation_runs SET at=datetime('now','-49 hours') WHERE lead_id=502`, `UPDATE dial_settings SET v=datetime('now','-5 days') WHERE k='auto_since'`]);
+await tick();
+const third = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
+eq("after 48 hours the third text goes out, signed with the texting number", [third.length, third[2]], [3, "What's up Came, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson (305) 555-0000"]);
 // a job already booked before the switch still gets its appointment reminder (about 2 hours before it)
 const et = new Date(Date.now() + 110 * 60000), pr = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(et).map(x => [x.type, x.value]));
 const appt = `${pr.year}-${pr.month}-${pr.day}T${pr.hour}:${pr.minute}`;
@@ -74,5 +79,9 @@ eq("the last batch finishes the campaign", [sent(), run([`SELECT status FROM cam
 // the message goes out exactly as written: no opt-out line is added to it
 const sentBody = run([`SELECT body FROM messages WHERE body LIKE 'Hi Drip%' LIMIT 1`])[0];
 eq("a blast is sent exactly as written, nothing added", sentBody.length ? sentBody[0][0] : "(not logged)", "Hi Drip, test promo");
+// a lead who replied is left to a person: nothing more is sent
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (507,'quote','Replied Early','3055500507','Ceramic Coating','new',400,datetime('now','-49 hours'),1)`, `INSERT INTO messages (lead_id,phone,direction,body,status,sid,by_user,auto,is_read) VALUES (507,'3055500507','in','yes still interested','received','SMr507','',0,0)`]);
+await tick();
+eq("a lead who replied gets no automatic text", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=507`])[0][0][0], 0);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);

@@ -2988,7 +2988,7 @@ function quietHoursOk(env = {}, d = new Date()) {
   const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(d));
   return h >= from && h < to;
 }
-const AUTO_FIELDS = ["first", "first_name", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
+const AUTO_FIELDS = ["first", "first_name", "crm_number", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
 function renderAuto(body, l, env) {
   const veh = [l.year, l.make, l.model].filter(Boolean).join(" ") || "vehicle", first = String(l.name || "").trim().split(/\s+/)[0], sv = String(l.service || "").toLowerCase();
   const coat = /coat/.test(sv), tint = /tint/.test(sv);
@@ -2996,7 +2996,7 @@ function renderAuto(body, l, env) {
     first: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", first_name: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", service: sv || "our services",
     service_name: coat ? "ceramic coating" : tint ? "ceramic tint" : sv || "our services", vehicle: /^your /.test(veh) ? veh : "your " + veh,
     pitch: coat ? "Our ceramic coating adds a deep, glossy finish, protects your paint and makes every wash easier." : tint ? "Our tint keeps your ride cooler, protected and more private, with a clean, factory look." : "",
-    shop: SHOP.name, address: SHOP.address, appointment: fmtAppt(l.appt_at) || "your appointment time", review: reviewLink(env),
+    crm_number: e164(env.TWILIO_VOICE_FROM || env.TWILIO_FROM) ? prettyPhone(e164(env.TWILIO_VOICE_FROM || env.TWILIO_FROM)) : "", shop: SHOP.name, address: SHOP.address, appointment: fmtAppt(l.appt_at) || "your appointment time", review: reviewLink(env),
   };
   return String(body || "").replace(/\{(\w+)\}/g, (m, k) => (v[k] === undefined ? m : v[k])).replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -3114,9 +3114,10 @@ async function seedAutomations(db) {
 }
 // The two-text intro for new ceramic coating leads (added once; edit or switch it off on the Automations page). Both texts go out back to back.
 // It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
-const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 2 }, steps: [
+const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 4 }, steps: [
   { after_min: 0, gap_min: 0, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
   { after_min: 0, gap_min: 0, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
+  { after_min: 2880, gap_min: 0, body: "What's up {first_name}, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson {crm_number}" },
 ] };
 async function seedIntroAutomation(db) {
   const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
