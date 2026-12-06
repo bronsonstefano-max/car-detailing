@@ -79,6 +79,12 @@ eq("the last batch finishes the campaign", [sent(), run([`SELECT status FROM cam
 // the message goes out exactly as written: no opt-out line is added to it
 const sentBody = run([`SELECT body FROM messages WHERE body LIKE 'Hi Drip%' LIMIT 1`])[0];
 eq("a blast is sent exactly as written, nothing added", sentBody.length ? sentBody[0][0] : "(not logged)", "Hi Drip, test promo");
+// the fourth text waits 96 hours after the third, then goes out
+eq("until 96 hours pass after the third text nothing more is sent", run([`SELECT COUNT(*) FROM messages WHERE lead_id=502`])[0][0][0], 3);
+run([`UPDATE leads SET created_at=datetime('now','-150 hours') WHERE id=502`, `UPDATE automation_runs SET at=datetime('now','-150 hours') WHERE lead_id=502`, `UPDATE automation_runs SET at=datetime('now','-97 hours') WHERE lead_id=502 AND step_id=(SELECT s.id FROM automation_steps s JOIN automations a ON a.id=s.automation_id WHERE a.name LIKE 'New lead intro%' AND s.pos=2)`, `UPDATE dial_settings SET v=datetime('now','-10 days') WHERE k='auto_since'`]);
+await tick();
+const fourth = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
+eq("96 hours after the third text the fourth goes out", [fourth.length, fourth[3]], [4, "Hey Came, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done."]);
 // a lead who replied is left to a person: nothing more is sent
 run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (507,'quote','Replied Early','3055500507','Ceramic Coating','new',400,datetime('now','-49 hours'),1)`, `INSERT INTO messages (lead_id,phone,direction,body,status,sid,by_user,auto,is_read) VALUES (507,'3055500507','in','yes still interested','received','SMr507','',0,0)`]);
 await tick();

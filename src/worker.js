@@ -3114,10 +3114,11 @@ async function seedAutomations(db) {
 }
 // The two-text intro for new ceramic coating leads (added once; edit or switch it off on the Automations page). Both texts go out back to back.
 // It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
-const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 4 }, steps: [
+const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 8 }, steps: [
   { after_min: 0, gap_min: 0, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
   { after_min: 0, gap_min: 0, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
   { after_min: 2880, gap_min: 0, body: "What's up {first_name}, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson {crm_number}" },
+  { after_min: 2880, gap_min: 5760, body: "Hey {first_name}, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done." },
 ] };
 async function seedIntroAutomation(db) {
   const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
