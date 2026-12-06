@@ -18,18 +18,25 @@ for f in ${JSON.stringify(files)}:
     c.commit(); print(json.dumps(out)); break
 `;
 const run = list => JSON.parse(execFileSync("python3", ["-c", py], { input: JSON.stringify(list) }).toString().trim().split("\n").pop() || "[]");
-const tick = async () => { await fetch(`${T}/__scheduled`); await new Promise(r => setTimeout(r, 2500)); };
+const tick = async () => { await fetch(`${T}/__scheduled`); await new Promise(r => setTimeout(r, 4500)); };
 // an existing lead (a few hours old, agreed to texts) is in the CRM before the automations are switched on
-run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (501,'quote','Already Here','3055500501','Window Tint','new',400,datetime('now','-3 hours'),1)`]);
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (501,'quote','Already Here','3055500501','Ceramic Coating','new',400,datetime('now','-3 hours'),1)`]);
 await tick();
 const since = run([`SELECT v FROM dial_settings WHERE k='auto_since'`])[0];
 eq("the first run stamps when automatic texts started", since.length === 1 && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(since[0][0]), true);
 eq("an existing lead gets no automatic text", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=501`])[0][0][0], 0);
 // a lead that comes in afterwards is texted
 await new Promise(r => setTimeout(r, 2500));
-run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (502,'quote','Came After','3055500502','Window Tint','new',400,datetime('now'),1)`]);
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (502,'quote','Came After','3055500502','Ceramic Coating','new',400,datetime('now'),1)`]);
 await tick();
-eq("a lead that came in after is picked up by the automation", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=502`])[0][0][0] > 0, true);
+eq("the new ceramic coating intro is added and active, the starter follow-up is switched off", run([`SELECT name, active FROM automations ORDER BY id`])[0].filter(r => /New lead/.test(r[0])), [["New lead follow-up", 0], ["New lead intro (ceramic coating)", 1]]);
+eq("a lead that came in after gets both intro texts back to back", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=502`])[0][0][0], 2);
+const intro = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
+eq("text 1 uses the first name and carries the first-text disclosure", [/^Hey Came! It's Bronson with Divine Detailers\./.test(intro[0] || ""), /STOP to opt out/.test(intro[0] || "")], [true, true]);
+eq("text 2 is the ceramic coating question, word for word", intro[1], "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?");
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (505,'quote','Tint Person','3055500505','Window Tint','new',400,datetime('now'),1)`]);
+await tick();
+eq("a window tint lead is not sent the ceramic coating intro", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=505`])[0][0][0], 0);
 eq("the existing lead is still left alone", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=501`])[0][0][0], 0);
 // a job already booked before the switch still gets its appointment reminder (about 2 hours before it)
 const et = new Date(Date.now() + 110 * 60000), pr = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(et).map(x => [x.type, x.value]));
@@ -42,13 +49,13 @@ eq("and the old new-lead follow-up still skips that lead", run([`SELECT COUNT(*)
 run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (504,'quote','Ten Days Old','3055500504','Window Tint','contacted',400,datetime('now','-10 days'),1)`]);
 const ck = readFileSync(join(D, "cj"), "utf8").split("\n").map(l => l.split("\t")).find(c => c[5] === "dd_session"), cookie = ck ? "dd_session=" + ck[6] : "";
 const count = async stages => (await (await fetch(`http://localhost:${PORT}/admin/campaigns/preview`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ audience: { stages } }) })).json()).count;
-eq("no groups ticked: everyone except NO, old leads included", await count([]), 4);
-eq("1-2 days: open leads that came in the last two days", await count(["d1"]), 2);
+eq("no groups ticked: everyone except NO, old leads included", await count([]), 5);
+eq("1-2 days: open leads that came in the last two days", await count(["d1"]), 3);
 eq("3-6 days: nobody here", await count(["d3"]), 0);
 eq("7+ days: the 10-day-old open lead", await count(["d7"]), 1);
 eq("Deposit collected is a real stage", await count(["booked"]), 1);
-eq("an older saved campaign listing an open stage still means open leads of any age", await count(["new"]), 3);
-eq("age groups and stages combine", await count(["d1", "booked"]), 3);
+eq("an older saved campaign listing an open stage still means open leads of any age", await count(["new"]), 4);
+eq("age groups and stages combine", await count(["d1", "booked"]), 4);
 // a blast drips: one batch, then a wait before the next
 run(Array.from({ length: 25 }, (_, i) => `INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (${600 + i},'quote','Drip ${i}','30555006${String(i).padStart(2, "0")}','Window Tint','contacted',400,datetime('now','-20 days'),0)`));
 const sv = await (await fetch(`http://localhost:${PORT}/admin/campaign`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Drip test", body: "Hi {first}, test promo", audience: { stages: ["d7"] }, mode: "now", batch: 10, gap_min: 15 }) })).json();

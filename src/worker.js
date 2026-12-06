@@ -163,6 +163,7 @@ async function ensureTableRun(db) {
   ]);
   const flagAuto = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automations_v1')").run();
   if (flagAuto.meta && flagAuto.meta.changes) await seedAutomations(db);
+  await seedIntroAutomation(db);
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS queue_run (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, active INTEGER NOT NULL DEFAULT 1, started_at TEXT NOT NULL DEFAULT (datetime('now')), next_at TEXT, ended_at TEXT, note TEXT, misses INTEGER NOT NULL DEFAULT 0)"),
     db.prepare("CREATE TABLE IF NOT EXISTS queue_items (run_id INTEGER, lead_id INTEGER, pos INTEGER, status TEXT NOT NULL DEFAULT 'waiting', call_id TEXT, PRIMARY KEY (run_id, lead_id))"),
@@ -2987,12 +2988,12 @@ function quietHoursOk(env = {}, d = new Date()) {
   const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(d));
   return h >= from && h < to;
 }
-const AUTO_FIELDS = ["first", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
+const AUTO_FIELDS = ["first", "first_name", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
 function renderAuto(body, l, env) {
   const veh = [l.year, l.make, l.model].filter(Boolean).join(" ") || "vehicle", first = String(l.name || "").trim().split(/\s+/)[0], sv = String(l.service || "").toLowerCase();
   const coat = /coat/.test(sv), tint = /tint/.test(sv);
   const v = {
-    first: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", service: sv || "our services",
+    first: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", first_name: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", service: sv || "our services",
     service_name: coat ? "ceramic coating" : tint ? "ceramic tint" : sv || "our services", vehicle: /^your /.test(veh) ? veh : "your " + veh,
     pitch: coat ? "Our ceramic coating adds a deep, glossy finish, protects your paint and makes every wash easier." : tint ? "Our tint keeps your ride cooler, protected and more private, with a clean, factory look." : "",
     shop: SHOP.name, address: SHOP.address, appointment: fmtAppt(l.appt_at) || "your appointment time", review: reviewLink(env),
@@ -3070,11 +3071,18 @@ async function runAutomations(env) {
     for (const l of rows) {
       if (rules.stop_on_reply !== false && l.replies) continue; // they answered: a person takes over
       const mine = runs.filter(r => r.lead_id === l.id);
-      const next = steps.find(s => !mine.some(r => r.step_id === s.id));
-      if (!next) continue;
-      const last = mine.length ? Math.max(...mine.map(r => ms(r.at))) : 0;
-      if (now < ms(l.anchor) + next.after_min * 60000 || (last && now < last + (next.gap_min || 0) * 60000)) continue;
-      sent += await autoSend(env, a, next, l);
+      // a lead's due steps go out in order; steps with no wait between them (like a two-text intro) go out back to back, a moment apart
+      for (let guard = 0; guard < steps.length; guard++) {
+        const next = steps.find(s => !mine.some(r => r.step_id === s.id));
+        if (!next) break;
+        const last = mine.length ? Math.max(...mine.map(r => ms(r.at))) : 0, t = Date.now();
+        if (t < ms(l.anchor) + next.after_min * 60000 || (last && t < last + (next.gap_min || 0) * 60000)) break;
+        if (guard) await new Promise(r => setTimeout(r, 1500));
+        const n = await autoSend(env, a, next, l);
+        if (!n) break;
+        sent += n; mine.push({ lead_id: l.id, step_id: next.id, at: new Date().toISOString().slice(0, 19).replace("T", " ") });
+        if (sent >= 5) break;
+      }
       if (sent >= 5) break;
     }
   }
@@ -3103,6 +3111,22 @@ async function seedAutomations(db) {
     if (!id) continue;
     await db.batch(d.steps.map((s, i) => db.prepare("INSERT INTO automation_steps (automation_id, pos, after_min, gap_min, body) VALUES (?,?,?,?,?)").bind(id, i, s.after_min, s.gap_min, s.body)));
   }
+}
+// The two-text intro for new ceramic coating leads (added once; edit or switch it off on the Automations page). Both texts go out back to back.
+// It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
+const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 2 }, steps: [
+  { after_min: 0, gap_min: 0, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
+  { after_min: 0, gap_min: 0, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
+] };
+async function seedIntroAutomation(db) {
+  const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
+  if (!f.meta || !f.meta.changes) return;
+  try {
+    const d = NEW_LEAD_INTRO, r = await db.prepare("INSERT INTO automations (name, kind, active, rules) VALUES (?,?,?,?)").bind(d.name, d.kind, d.active, JSON.stringify(d.rules)).run(), id = r.meta && r.meta.last_row_id;
+    if (id) await db.batch(d.steps.map((st, i) => db.prepare("INSERT INTO automation_steps (automation_id, pos, after_min, gap_min, body) VALUES (?,?,?,?,?)").bind(id, i, st.after_min, st.gap_min, st.body)));
+    const old = await db.prepare("SELECT a.id FROM automations a WHERE a.name = 'New lead follow-up' AND a.kind = 'sequence' AND a.active = 1 AND (SELECT body FROM automation_steps WHERE automation_id = a.id ORDER BY pos LIMIT 1) = ?").bind(DEFAULT_AUTOMATIONS[0].steps[0].body).first();
+    if (old) await db.prepare("UPDATE automations SET active = 0 WHERE id = ?").bind(old.id).run();
+  } catch (e) { await db.prepare("DELETE FROM app_flags WHERE k = 'automation_intro_v1'").run().catch(() => {}); }
 }
 async function automationsData(env) {
   await ensureTable(env.DB);
