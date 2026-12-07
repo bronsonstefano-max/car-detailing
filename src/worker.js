@@ -106,6 +106,7 @@ async function ensureTableRun(db) {
   if (dcols.length && !dcols.includes("flagged")) await db.prepare("ALTER TABLE dial_log ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("sms_marketing")) await db.prepare("ALTER TABLE leads ADD COLUMN sms_marketing INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("sms_consent")) await db.prepare("ALTER TABLE leads ADD COLUMN sms_consent INTEGER NOT NULL DEFAULT 0").run();
+  if (!cols.includes("no_auto")) await db.prepare("ALTER TABLE leads ADD COLUMN no_auto INTEGER NOT NULL DEFAULT 0").run(); // 1 = automatic texts paused for this lead by hand
   if (!cols.includes("urable_ref")) await db.batch([db.prepare("ALTER TABLE leads ADD COLUMN urable_ref TEXT"), db.prepare("ALTER TABLE leads ADD COLUMN urable_kind TEXT")]);
   if (!cols.includes("gbraid")) await db.batch([db.prepare("ALTER TABLE leads ADD COLUMN gbraid TEXT"), db.prepare("ALTER TABLE leads ADD COLUMN wbraid TEXT")]);
   if (!cols.includes("reminded_at")) await db.prepare("ALTER TABLE leads ADD COLUMN reminded_at TEXT").run();
@@ -161,8 +162,10 @@ async function ensureTableRun(db) {
     db.prepare("CREATE INDEX IF NOT EXISTS lead_numbers_lead ON lead_numbers (lead_id, kind, id)"),
     db.prepare("CREATE TABLE IF NOT EXISTS call_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT (datetime('now')), path TEXT, call_sid TEXT, lead INTEGER, step INTEGER, status TEXT, note TEXT)"),
   ]);
+  await db.prepare("ALTER TABLE automation_steps ADD COLUMN anytime INTEGER NOT NULL DEFAULT 0").run().catch(() => {}); // 1 = this text may go out at any hour
   const flagAuto = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automations_v1')").run();
   if (flagAuto.meta && flagAuto.meta.changes) await seedAutomations(db);
+  await seedIntroAutomation(db);
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS queue_run (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT, active INTEGER NOT NULL DEFAULT 1, started_at TEXT NOT NULL DEFAULT (datetime('now')), next_at TEXT, ended_at TEXT, note TEXT, misses INTEGER NOT NULL DEFAULT 0)"),
     db.prepare("CREATE TABLE IF NOT EXISTS queue_items (run_id INTEGER, lead_id INTEGER, pos INTEGER, status TEXT NOT NULL DEFAULT 'waiting', call_id TEXT, PRIMARY KEY (run_id, lead_id))"),
@@ -790,6 +793,7 @@ async function handleMeta(request, env, url, ctx) {
   // META_SMS_MARKETING=1: the Facebook lead form's consent covers promotional texts too, so a new Meta lead can receive campaigns
   if (newLead.id && env.META_SMS_MARKETING === "1") await env.DB.prepare("UPDATE leads SET sms_marketing = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
   if (newLead.id) ctx.waitUntil(linkByPhone(env, newLead.id).catch(() => {}));
+  ctx.waitUntil(runAutomations(env).catch(() => {})); // the first text goes out the moment the lead comes in, not at the next minute's check
   ctx.waitUntil(notify(env, newLead, url.origin));
   return json({ success: true });
 }
@@ -851,6 +855,7 @@ async function handleLead(request, env, ctx) {
   const newLead = { ...lead, id: ins.meta && ins.meta.last_row_id };
   if (newLead.id && smsConsent) await env.DB.prepare("UPDATE leads SET sms_consent = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
   if (newLead.id) ctx.waitUntil(linkByPhone(env, newLead.id).catch(() => {}));
+  ctx.waitUntil(runAutomations(env).catch(() => {}));
   ctx.waitUntil(notify(env, newLead, new URL(request.url).origin));
   // (automatic dialing of new leads through CallRail was removed for good: nothing rings the agent when a lead comes in)
   return json({ success: true });
@@ -1558,7 +1563,7 @@ async function adminPage(env, user = "") {
     const tel = (l.phone || "").replace(/[^\d+]/g, "");
     return `<article class="lead ${["done", "lost"].includes(l.stage) ? "done" : isNewish(l.stage) ? "new" : ""}" data-id="${l.id}" data-q="${esc([l.name, l.email, l.phone, String(l.phone || "").replace(/\D/g, ""), l.service, veh, l.message, src.label, src.detail].join(" ").toLowerCase())}" data-st="${isNewish(l.stage) ? "new" : "done"}" data-stg="${esc(l.stage)}" data-svc="${esc(String(l.service || "").toLowerCase())}" data-ad="${src.ad ? 1 : 0}">
       <div class="top"><div><h3>${esc(l.name || l.email)}</h3><div class="when" title="${esc(t.abs)} ET">${esc(t.ago)} &middot; ${esc(t.abs)}</div></div>
-        <div class="tags">${l.type === "newsletter" ? '<span class="tag nl">Newsletter</span>' : ""}${callTag(l)}${own ? `<span class="tag ${src.ad ? "ad" : ""}">${esc(src.label)}</span>` : ""}${l.type === "newsletter" ? "" : l.stage === "new" ? '<span class="tag hot">New</span>' : `<span class="tag ok">${esc(stageName(l.stage))}</span>`}${l.follow_up ? `<span class="tag fu">${esc(l.follow_up)}</span>` : ""}</div></div>
+        <div class="tags">${l.type === "newsletter" ? '<span class="tag nl">Newsletter</span>' : ""}${callTag(l)}${l.no_auto ? '<span class="tag">Texts paused</span>' : ""}${own ? `<span class="tag ${src.ad ? "ad" : ""}">${esc(src.label)}</span>` : ""}${l.type === "newsletter" ? "" : l.stage === "new" ? '<span class="tag hot">New</span>' : `<span class="tag ok">${esc(stageName(l.stage))}</span>`}${l.follow_up ? `<span class="tag fu">${esc(l.follow_up)}</span>` : ""}</div></div>
       <div class="grid">
         ${l.service ? `<div><label>Service</label>${esc(l.service)}${l.also_interested ? `<small>also: ${esc(l.also_interested)}</small>` : ""}</div>` : ""}
         ${offerOf(l.message) ? `<div><label>Offer</label>${esc(offerOf(l.message))}</div>` : ""}
@@ -1899,7 +1904,7 @@ async function remindTexts(env) {
       (SELECT COUNT(*) FROM stage_log s WHERE s.lead_id = l.id AND s.reason LIKE 'Texted%' AND s.reason NOT LIKE 'Texted: Message%') AS texts,
       (SELECT MAX(s.at) FROM stage_log s WHERE s.lead_id = l.id AND s.reason LIKE 'Texted%') AS last_text,
       (SELECT COUNT(*) FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in') AS replies
-    FROM leads l WHERE l.stage IN ('new','nocontact') AND l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' ${auto ? 'AND l.sms_consent = 1' : ''} AND l.created_at >= datetime('now','-8 days')
+    FROM leads l WHERE l.stage IN ('new','nocontact') AND COALESCE(l.no_auto,0) = 0 AND l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' ${auto ? 'AND l.sms_consent = 1' : ''} AND l.created_at >= datetime('now','-8 days')
     ORDER BY l.created_at LIMIT 300`).all()).results || [];
   const ms = x => new Date(String(x).replace(" ", "T") + "Z").getTime();
   let sent = 0;
@@ -1913,7 +1918,6 @@ async function remindTexts(env) {
       // sends itself. Once the lead has texted back, a person takes over and the automatic texts stop
       if (r.replies) continue;
       let body = fillTemplate(textTemplateFor(n, r), r, env).body;
-      if (n === 1 && !/stop/i.test(body)) body += "\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
       const res = await sendLeadText(env, r, body, { auto: true, label: n === 1 ? "First reply" : "Follow-up #" + n });
       if (!res.ok && !res.optout) await env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, ?, 'system' FROM leads WHERE id = ?").bind("Auto text #" + n + " failed: " + String(res.message || "").slice(0, 120), r.id).run().catch(() => {});
       if (++sent >= 3) break;
@@ -2987,19 +2991,18 @@ function quietHoursOk(env = {}, d = new Date()) {
   const h = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }).format(d));
   return h >= from && h < to;
 }
-const AUTO_FIELDS = ["first", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
+const AUTO_FIELDS = ["first", "first_name", "crm_number", "service", "service_name", "vehicle", "pitch", "shop", "address", "appointment", "review"];
 function renderAuto(body, l, env) {
   const veh = [l.year, l.make, l.model].filter(Boolean).join(" ") || "vehicle", first = String(l.name || "").trim().split(/\s+/)[0], sv = String(l.service || "").toLowerCase();
   const coat = /coat/.test(sv), tint = /tint/.test(sv);
   const v = {
-    first: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", service: sv || "our services",
+    first: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", first_name: first && !/^\+?[\d\s()-]+$/.test(first) ? first : "there", service: sv || "our services",
     service_name: coat ? "ceramic coating" : tint ? "ceramic tint" : sv || "our services", vehicle: /^your /.test(veh) ? veh : "your " + veh,
     pitch: coat ? "Our ceramic coating adds a deep, glossy finish, protects your paint and makes every wash easier." : tint ? "Our tint keeps your ride cooler, protected and more private, with a clean, factory look." : "",
-    shop: SHOP.name, address: SHOP.address, appointment: fmtAppt(l.appt_at) || "your appointment time", review: reviewLink(env),
+    crm_number: e164(env.TWILIO_VOICE_FROM || env.TWILIO_FROM) ? prettyPhone(e164(env.TWILIO_VOICE_FROM || env.TWILIO_FROM)) : "", shop: SHOP.name, address: SHOP.address, appointment: fmtAppt(l.appt_at) || "your appointment time", review: reviewLink(env),
   };
   return String(body || "").replace(/\{(\w+)\}/g, (m, k) => (v[k] === undefined ? m : v[k])).replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-const FIRST_TEXT_TAIL = "Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
 async function autoSend(env, a, step, lead) {
   const raw = String(step.body || "");
   if (/\{review\}/.test(raw) && !reviewLink(env)) return 0; // needs GOOGLE_REVIEW_URL: nothing is claimed, so it sends once that is set
@@ -3007,9 +3010,7 @@ async function autoSend(env, a, step, lead) {
   if (/\{\w+\}/.test(body)) return 0;
   const claim = await env.DB.prepare("INSERT OR IGNORE INTO automation_runs (automation_id, lead_id, step_id, status) VALUES (?,?,?, 'sending')").bind(a.id, lead.id, step.id).run();
   if (!claim.meta || !claim.meta.changes) return 0;
-  // the very first text a lead gets always carries the required disclosures
-  const prior = (await env.DB.prepare("SELECT COUNT(*) n FROM messages WHERE lead_id = ? AND direction = 'out'").bind(lead.id).first()) || {};
-  if (!prior.n && !/stop/i.test(body)) body += "\n\n" + FIRST_TEXT_TAIL;
+  // texts go out exactly as written: no disclosure line is added (any opt-out wording is part of the message you write)
   const res = await sendLeadText(env, lead, body, { auto: true, label: `${a.name} #${step.pos + 1}` }).catch(e => ({ ok: false, message: String((e && e.message) || e) }));
   await env.DB.prepare("UPDATE automation_runs SET status = ?, body = ? WHERE automation_id = ? AND lead_id = ? AND step_id = ?").bind(res.ok ? "sent" : "failed: " + String(res.message || "").slice(0, 100), body.slice(0, 1000), a.id, lead.id, step.id).run().catch(() => {});
   return 1;
@@ -3023,11 +3024,12 @@ async function autoSince(env) {
   if (!v) { await env.DB.prepare("INSERT OR IGNORE INTO dial_settings (k, v) VALUES ('auto_since', ?)").bind(new Date().toISOString().slice(0, 19).replace("T", " ")).run(); v = await get(); }
   return v;
 }
+// follow-up sequences never text a lead who has moved forward: an appointment, or any step past Contacted (quote sent, interested, deposit, booked, in shop, done), even if the lead later slides back
+const PROGRESSED_SQL = " AND COALESCE(l.appt_at,'') = '' AND NOT EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('quoted','interested','deposit','booked','working','done'))";
 async function runAutomations(env) {
   if (!env.DB || !autoMode(env)) return;
   await ensureTable(env.DB);
   const since = await autoSince(env);
-  if (!quietHoursOk(env)) return;
   const autos = (await env.DB.prepare("SELECT * FROM automations WHERE active = 1 ORDER BY id").all()).results || [];
   if (!autos.length) return;
   const allSteps = (await env.DB.prepare("SELECT * FROM automation_steps ORDER BY automation_id, pos").all()).results || [];
@@ -3039,10 +3041,12 @@ async function runAutomations(env) {
     const steps = allSteps.filter(s => s.automation_id === a.id);
     if (!steps.length) continue;
     let rules = {}; try { rules = JSON.parse(a.rules || "{}"); } catch (e) { /* defaults */ }
-    if (rules.business_hours && env.AUTO_DIAL_ANYTIME !== "1" && !inBusinessHours()) continue;
+    // hours are checked per text: a text flagged "any hour" (like a first reply) ignores them, the others wait for texting hours and, if the automation asks, business hours (Mon-Sat 9-6 Eastern)
+    const hoursOk = (st, d) => !!st.anytime || (quietHoursOk(env, d) && (!rules.business_hours || env.AUTO_DIAL_ANYTIME === "1" || inBusinessHours(d)));
     const runs = (await env.DB.prepare("SELECT lead_id, step_id, at FROM automation_runs WHERE automation_id = ?").bind(a.id).all()).results || [];
     if (a.kind === "appointment") {
-      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND appt_at >= date('now','-1 day') LIMIT 200").all()).results || [];
+      if (!steps.some(st => hoursOk(st, new Date()))) continue;
+      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND no_auto = 0 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND appt_at >= date('now','-1 day') LIMIT 200").all()).results || [];
       for (const l of rows) {
         const at = etLocalToUtc(l.appt_at); if (!at) continue;
         for (const st of steps) {
@@ -3064,17 +3068,34 @@ async function runAutomations(env) {
     const svcSql = svc.length ? " AND (" + svc.map(() => "LOWER(l.service) LIKE ?").join(" OR ") + ")" : "";
     const rows = (await env.DB.prepare(`SELECT l.id, l.name, l.phone, l.service, l.year, l.make, l.model, l.appt_at, ${anchor} AS anchor,
         (SELECT COUNT(*) FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.at >= ${anchor}) AS replies
-      FROM leads l WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' AND l.sms_consent = 1
+      FROM leads l WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' AND l.sms_consent = 1 AND COALESCE(l.no_auto,0) = 0${a.kind === "sequence" ? PROGRESSED_SQL : ""}
         AND l.stage IN (${useStages.map(() => "?").join(",")}) AND ${anchor} >= datetime('now', ?) AND ${anchor} >= ?${svcSql} ORDER BY ${anchor} LIMIT 300`)
       .bind(...useStages, `-${days} days`, since, ...svc.map(x => "%" + x + "%")).all()).results || [];
     for (const l of rows) {
       if (rules.stop_on_reply !== false && l.replies) continue; // they answered: a person takes over
       const mine = runs.filter(r => r.lead_id === l.id);
-      const next = steps.find(s => !mine.some(r => r.step_id === s.id));
-      if (!next) continue;
-      const last = mine.length ? Math.max(...mine.map(r => ms(r.at))) : 0;
-      if (now < ms(l.anchor) + next.after_min * 60000 || (last && now < last + (next.gap_min || 0) * 60000)) continue;
-      sent += await autoSend(env, a, next, l);
+      // a lead's due steps go out in order; steps with no wait between them (like a two-text intro) go out back to back, a moment apart
+      for (let guard = 0; guard < steps.length; guard++) {
+        const next = steps.find(s => !mine.some(r => r.step_id === s.id));
+        if (!next) break;
+        const last = mine.length ? Math.max(...mine.map(r => ms(r.at))) : 0, t = Date.now();
+        const dueAt = Math.max(ms(l.anchor) + next.after_min * 60000, last ? last + (next.gap_min || 0) * 60000 : 0);
+        if (t < dueAt) break;
+        // when this text could first have gone out (a text due at night or on Sunday waits for the next sending window)
+        let firstOk = dueAt; if (!hoursOk(next, new Date(dueAt))) { firstOk = dueAt + 4 * 864e5; for (let k = 1; k <= 192; k++) { const d = dueAt + k * 1800000; if (hoursOk(next, new Date(d))) { firstOk = d; break; } } }
+        if (t > firstOk + 864e5) { // more than a day late: skipped, never sent late (a lead that was out of the sequence for a while does not get a burst of old texts)
+          const at = new Date(dueAt).toISOString().slice(0, 19).replace("T", " ");
+          await env.DB.prepare("INSERT OR IGNORE INTO automation_runs (automation_id, lead_id, step_id, at, status) VALUES (?,?,?,?, 'skipped: too late')").bind(a.id, l.id, next.id, at).run();
+          mine.push({ lead_id: l.id, step_id: next.id, at });
+          continue;
+        }
+        if (!hoursOk(next, new Date(t))) break;
+        if (guard) await new Promise(r => setTimeout(r, 4000));
+        const n = await autoSend(env, a, next, l);
+        if (!n) break;
+        sent += n; mine.push({ lead_id: l.id, step_id: next.id, at: new Date().toISOString().slice(0, 19).replace("T", " ") });
+        if (sent >= 5) break;
+      }
       if (sent >= 5) break;
     }
   }
@@ -3104,10 +3125,32 @@ async function seedAutomations(db) {
     await db.batch(d.steps.map((s, i) => db.prepare("INSERT INTO automation_steps (automation_id, pos, after_min, gap_min, body) VALUES (?,?,?,?,?)").bind(id, i, s.after_min, s.gap_min, s.body)));
   }
 }
+// The two-text intro for new ceramic coating leads (added once; edit or switch it off on the Automations page). Both texts go out back to back.
+// It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
+const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact", "aged"], services: ["coat"], business_hours: true, stop_on_reply: true, max_days: 12 }, steps: [
+  { after_min: 0, gap_min: 0, anytime: 1, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
+  { after_min: 0, gap_min: 0, anytime: 1, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
+  { after_min: 2880, gap_min: 0, body: "What's up {first_name}, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson {crm_number}" },
+  { after_min: 2880, gap_min: 5760, body: "Hey {first_name}, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done." },
+  { after_min: 12960, gap_min: 0, body: "Hey {first_name}, I know it's been a couple days but wanted to check in & see if you were still thinking about getting a ceramic coating done? If you book for this week or the next we'll give you an extra $50 off. 5 year Ceramic Coating for $649 (Normally $1199) or our 8 year Ceramic Coating for $849 (normally $1499). Want me to get you in? - Bronson, Divine Detailers {crm_number}" },
+] };
+async function seedIntroAutomation(db) {
+  // Texts 1 and 2 are one message sent in two parts, so text 2 also goes out at any hour (fixes an intro already added earlier).
+  const f2 = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_pair_v1')").run().catch(() => null);
+  if (f2 && f2.meta && f2.meta.changes) await db.prepare("UPDATE automation_steps SET anytime = 1 WHERE pos = 1 AND after_min = 0 AND body = ?").bind(NEW_LEAD_INTRO.steps[1].body).run().catch(() => {});
+  const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
+  if (!f.meta || !f.meta.changes) return;
+  try {
+    const d = NEW_LEAD_INTRO, r = await db.prepare("INSERT INTO automations (name, kind, active, rules) VALUES (?,?,?,?)").bind(d.name, d.kind, d.active, JSON.stringify(d.rules)).run(), id = r.meta && r.meta.last_row_id;
+    if (id) await db.batch(d.steps.map((st, i) => db.prepare("INSERT INTO automation_steps (automation_id, pos, after_min, gap_min, body, anytime) VALUES (?,?,?,?,?,?)").bind(id, i, st.after_min, st.gap_min, st.body, st.anytime ? 1 : 0)));
+    const old = await db.prepare("SELECT a.id FROM automations a WHERE a.name = 'New lead follow-up' AND a.kind = 'sequence' AND a.active = 1 AND (SELECT body FROM automation_steps WHERE automation_id = a.id ORDER BY pos LIMIT 1) = ?").bind(DEFAULT_AUTOMATIONS[0].steps[0].body).first();
+    if (old) await db.prepare("UPDATE automations SET active = 0 WHERE id = ?").bind(old.id).run();
+  } catch (e) { await db.prepare("DELETE FROM app_flags WHERE k = 'automation_intro_v1'").run().catch(() => {}); }
+}
 async function automationsData(env) {
   await ensureTable(env.DB);
   const autos = (await env.DB.prepare("SELECT id, name, kind, active, rules FROM automations ORDER BY id").all()).results || [];
-  const steps = (await env.DB.prepare("SELECT id, automation_id, pos, after_min, gap_min, body FROM automation_steps ORDER BY automation_id, pos").all()).results || [];
+  const steps = (await env.DB.prepare("SELECT id, automation_id, pos, after_min, gap_min, body, anytime FROM automation_steps ORDER BY automation_id, pos").all()).results || [];
   const log = (await env.DB.prepare(`SELECT r.at, r.status, r.body, r.lead_id, l.name lead, a.name automation, s.pos
       FROM automation_runs r LEFT JOIN leads l ON l.id = r.lead_id LEFT JOIN automations a ON a.id = r.automation_id LEFT JOIN automation_steps s ON s.id = r.step_id ORDER BY r.rowid DESC LIMIT 40`).all()).results || [];
   return json({
@@ -3148,8 +3191,8 @@ async function saveAutomation(env, b) {
   const stmts = have.filter(x => !keep.includes(x)).map(x => env.DB.prepare("DELETE FROM automation_steps WHERE id = ?").bind(x));
   const mins = v => Math.max(0, Math.min(60 * 24 * 90, Math.floor(Number(v)) || 0));
   steps.forEach((s, i) => {
-    const vals = [i, mins(s.after_min), mins(s.gap_min), String(s.body).trim()];
-    stmts.push(keep.includes(s.id) ? env.DB.prepare("UPDATE automation_steps SET pos = ?, after_min = ?, gap_min = ?, body = ? WHERE id = ?").bind(...vals, s.id) : env.DB.prepare("INSERT INTO automation_steps (pos, after_min, gap_min, body, automation_id) VALUES (?,?,?,?,?)").bind(...vals, id));
+    const vals = [i, mins(s.after_min), mins(s.gap_min), String(s.body).trim(), s.anytime ? 1 : 0];
+    stmts.push(keep.includes(s.id) ? env.DB.prepare("UPDATE automation_steps SET pos = ?, after_min = ?, gap_min = ?, body = ?, anytime = ? WHERE id = ?").bind(...vals, s.id) : env.DB.prepare("INSERT INTO automation_steps (pos, after_min, gap_min, body, anytime, automation_id) VALUES (?,?,?,?,?,?)").bind(...vals, id));
   });
   await env.DB.batch(stmts);
   return json({ success: true, id });
@@ -3188,7 +3231,7 @@ ${bnav("automations", tc, true)}
 <main>
 <div id="ban" class="ban">Loading...</div>
 <div class="top"><h2 style="margin:0">Text automations</h2><button class="btn g" id="newb" type="button">+ New campaign</button></div>
-<p class="note">Automations text leads who ticked the text-message box, in order, on the timing you set. They never text before 8 AM or after 9 PM Eastern, skip anyone who replied STOP, and can stop when the lead replies.</p>
+<p class="note">Automations text leads who ticked the text-message box, in order, on the timing you set. They never text before 8 AM or after 9 PM Eastern (except a text you flag &ldquo;any hour&rdquo;, like a first reply), skip anyone who replied STOP, and can stop when the lead replies. Follow-up sequences also skip any lead who has an appointment or has moved forward (quote sent, interested, deposit, booked, in shop, completed), and any lead you paused by hand in the lead window (&ldquo;Pause automatic texts for this lead&rdquo;).</p>
 <div id="list" style="display:flex;flex-direction:column;gap:10px"></div>
 <div class="top" style="margin-top:14px"><h2 style="margin:0">Promotional campaigns</h2><button class="btn g" id="cnew" type="button">+ New promotional campaign</button></div>
 <p class="note">One-off promotional texts to a group you choose. They go Monday to Saturday, 9 AM to 6 PM Eastern, never to a number that replied STOP. Nothing is added to your message, so put any opt-out line in it yourself.</p>
@@ -3218,6 +3261,7 @@ document.getElementById('newb').onclick=()=>edit({id:null,name:'',kind:'sequence
 function stepHtml(s,i,kind){const a=spl(s.after_min),g=spl(s.gap_min);const un=(v)=>[['minutes',1],['hours',60],['days',1440]].map(u=>'<option value="'+u[1]+'"'+(u[1]===v?' selected':'')+'>'+u[0]+'</option>').join('');
   return '<div class="stp" data-sid="'+(s.id||'')+'"><div class="sh"><b>Text #'+(i+1)+'</b><button type="button" class="btn r rm">Remove</button></div>'
    +'<div class="row">Send <input class="num v1" type="number" min="0" value="'+a[0]+'"><select class="un u1">'+un(a[1])+'</select> '+ANCH[kind]+'</div>'
+   +(kind!=='appointment'?'<label class="chk" style="margin:6px 0"><input type="checkbox" class="any"'+(s.anytime?' checked':'')+'> Send this text at any hour, even at night or on Sunday (ignores the texting hours below)</label>':'')
    +(kind!=='appointment'&&i>0?'<div class="row">and at least <input class="num v2" type="number" min="0" value="'+g[0]+'"><select class="un u2">'+un(g[1])+'</select> after the previous text</div>':'')
    +'<textarea class="bd" rows="4" maxlength="600">'+$(s.body)+'</textarea><div class="chips">'+FIELDS.map(f=>'<button type="button" data-f="'+f+'">{'+f+'}</button>').join('')+'</div><div class="cnt"></div></div>'}
 function sample(b){const v={first:'Alex',service:'window tint',service_name:'ceramic tint',vehicle:'your 2023 Tesla Model Y',pitch:'Our tint keeps your ride cooler, protected and more private, with a clean, factory look.',shop:'Divine Detailers',address:'5181 NW 74th Ave, Miami, FL 33166',appointment:'Tuesday, Nov 10 at 10:30 AM',review:'https://divinedetailers.com/review'};return String(b).replace(/\\{(\\w+)\\}/g,(m,k)=>v[k]===undefined?m:v[k]).replace(/[ \\t]+/g,' ').trim()}
@@ -3227,7 +3271,7 @@ function edit(a){EA=JSON.parse(JSON.stringify(a));const r=EA.rules||{};
   +'<div><label>Name</label><input type="text" id="en" maxlength="80" value="'+$(EA.name)+'"></div>'
   +'<div><label>Type</label><select id="ek"'+(EA.id?' disabled':'')+'>'+Object.keys(KIND).map(k=>'<option value="'+k+'"'+(k===EA.kind?' selected':'')+'>'+KIND[k]+(k==='sequence'?' (starts when a lead arrives)':k==='stage'?' (starts when a lead enters a stage)':' (before a booked appointment)')+'</option>').join('')+'</select></div>'
   +'<div id="aud"></div>'
-  +'<div><label>Rules</label><label class="chk"><input type="checkbox" id="ebh"'+(r.business_hours?' checked':'')+'> Only send Monday to Saturday, 9 AM to 6 PM</label><label class="chk" id="esrw"><input type="checkbox" id="esr"'+(r.stop_on_reply!==false?' checked':'')+'> Stop when the lead replies</label><p class="note" style="margin:6px 0 0">Always on: only leads who agreed to texts, nothing before 8 AM or after 9 PM, and STOP is respected.</p></div>'
+  +'<div><label>Rules</label><label class="chk"><input type="checkbox" id="ebh"'+(r.business_hours?' checked':'')+'> Only send Monday to Saturday, 9 AM to 6 PM</label><label class="chk" id="esrw"><input type="checkbox" id="esr"'+(r.stop_on_reply!==false?' checked':'')+'> Stop when the lead replies</label><p class="note" style="margin:6px 0 0">Always on: only leads who agreed to texts, nothing before 8 AM or after 9 PM (except a text marked any hour), and STOP is respected.</p></div>'
   +'<div><label>Texts, in order</label><div id="steps" style="display:flex;flex-direction:column;gap:10px"></div><button type="button" class="btn" id="adds" style="margin-top:8px">+ Add a text</button></div>'
   +'<div><label>Preview of text #1</label><div class="prev" id="pv"></div></div>'
   +'<div class="err" id="er"></div><div class="acts">'+(EA.id?'<button type="button" class="btn r" id="del" style="margin-right:auto">Delete</button>':'')+'<button type="button" class="btn" id="cx">Cancel</button><button type="button" class="btn g" id="sv">Save</button></div></div>';
@@ -3239,7 +3283,7 @@ function audience(){const k=document.getElementById('ek').value;EA.kind=k;const 
   aud.innerHTML='<label>'+(k==='stage'?'Starts when a lead enters':'Leads in these stages')+'</label><div class="row">'+D.stages.map(s=>'<label class="chk"><input type="checkbox" class="stg" value="'+s[0]+'"'+((r.stages||[]).includes(s[0])?' checked':'')+'> '+$(s[1])+'</label>').join('')+'</div>'
    +'<div class="row" style="margin-top:8px"><div style="flex:1;min-width:150px"><label>Service</label><select id="esv"><option value="">Any service</option><option value="tint"'+(sv==='tint'?' selected':'')+'>Tint only</option><option value="coat"'+(sv==='coat'?' selected':'')+'>Ceramic coating only</option></select></div><div style="flex:1;min-width:150px"><label>Stop after (days)</label><input type="number" id="emd" min="1" max="365" value="'+(r.max_days||8)+'"></div></div>'}
 function drawSteps(){const c=document.getElementById('steps');const k=EA.kind;c.innerHTML=EA.steps.map((s,i)=>stepHtml(s,i,k)).join('');upd()}
-function readSteps(){return [].map.call(document.querySelectorAll('#steps .stp'),(el,i)=>{const v1=+el.querySelector('.v1').value||0,u1=+el.querySelector('.u1').value;const v2=el.querySelector('.v2'),u2=el.querySelector('.u2');return{id:el.dataset.sid?+el.dataset.sid:null,after_min:v1*u1,gap_min:v2?(+v2.value||0)*(+u2.value):0,body:el.querySelector('.bd').value}})}
+function readSteps(){return [].map.call(document.querySelectorAll('#steps .stp'),(el,i)=>{const v1=+el.querySelector('.v1').value||0,u1=+el.querySelector('.u1').value;const v2=el.querySelector('.v2'),u2=el.querySelector('.u2');return{id:el.dataset.sid?+el.dataset.sid:null,after_min:v1*u1,gap_min:v2?(+v2.value||0)*(+u2.value):0,anytime:(el.querySelector('.any')&&el.querySelector('.any').checked)?1:0,body:el.querySelector('.bd').value}})}
 function upd(){document.querySelectorAll('#steps .stp').forEach(el=>{const t=el.querySelector('.bd').value,n=t.length;el.querySelector('.cnt').textContent=n+' characters'+(n>160?' (about '+Math.ceil(n/153)+' text segments)':'')});const f=document.querySelector('#steps .bd');document.getElementById('pv').textContent=f?sample(f.value):''}
 function wire(){document.getElementById('ek').onchange=()=>{audience();EA.steps=readSteps();drawSteps()};
   document.getElementById('cx').onclick=()=>dlg.close();
@@ -3811,7 +3855,7 @@ async function dialerQueue(env, url) {
 async function dialerLead(env, id) {
   await ensureTable(env.DB);
   if (!Number.isInteger(id)) return json({ success: false }, 400);
-  const lead = await env.DB.prepare("SELECT id, type, follow_up, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered FROM leads WHERE id = ?").bind(id).first();
+  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered FROM leads WHERE id = ?").bind(id).first();
   if (!lead) return json({ success: false }, 404);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const [dials, recs, cnotes, trs, msgs, log] = await Promise.all([
@@ -5787,7 +5831,7 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 .lmc input,.lmc select,.lmc textarea{width:100%;background:#10151b;border:1px solid #232b34;color:#fff;border-radius:8px;padding:10px 12px;font:inherit;font-size:14px;min-height:42px;color-scheme:dark;box-sizing:border-box}.lmc input:disabled{color:#8a939e}.lmc textarea{min-height:90px}
 .lmcard{background:#10151b;border:1px solid #1b2128;border-radius:10px;padding:11px 14px;margin-bottom:8px;font-size:14px}.lmmut{color:#7c838d;font-size:12.5px}.lmpre{white-space:pre-wrap;overflow-wrap:anywhere}
 .lmempty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 10px;color:#8a939e;text-align:center}.lmempty b{color:#e8eaed}.lmcard audio{width:100%;margin-top:8px}
-.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
+.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
 .lmf{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid #1b2128;flex-wrap:wrap}.lmfl{display:flex;flex-direction:column;gap:2px;font-size:12px;color:#7c838d}
 .lma{display:flex;gap:8px}.lma button{border:1px solid #2a323b;background:#151a21;color:#e8eaed;border-radius:8px;padding:9px 20px;font:inherit;font-weight:700;cursor:pointer}.lma .lmup{background:#32cd32;border-color:#32cd32;color:#04120a}.lma .lmdel{color:#ff8a8a;border-color:#4a2a2a}
 @media(max-width:760px){.lm{width:calc(100% - 16px);height:min(var(--vvh,100dvh) - 20px,calc(100dvh - 20px))}body.kb .lm{inset:auto;top:calc(var(--vvt,0px) + 10px);left:8px;right:8px;margin:0!important}.lmh{padding:14px 16px 10px}.lmh h3{font-size:16px}.lmh p{display:none}.lmb{flex-direction:column}.lmn{width:auto;flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #1b2128;padding:8px;-webkit-overflow-scrolling:touch}.lmn button{white-space:nowrap;flex:none}.lmg{grid-template-columns:1fr}.lmc{padding:14px 16px}.lmf{padding:10px 14px}}
@@ -5814,6 +5858,7 @@ function lmOv(d,L){const st=lmGet('stage',L.stage);
   return '<h4>Contact details</h4><div class="lmg">'+lmIn('name','Name',L.name)+lmIn('email','Email',L.email,'email')+lmIn('phone','Phone',L.phone,'tel')+lmIn('service','Service',L.service)+'</div>'
   +'<h4>Vehicle</h4><div class="lmg">'+lmIn('year','Year',L.year)+lmIn('make','Make',L.make)+lmIn('model','Model',L.model)+'<div></div></div>'
   +'<h4>Opportunity details</h4><div class="lmg"><div><label>Stage</label><select data-f="stage">'+LM_STAGES.map(s=>'<option value="'+s[0]+'"'+(s[0]===st?' selected':'')+'>'+lmE(s[1])+'</option>').join('')+'</select></div><div><label>Status</label><input value="'+lmStatus(st)+'" disabled></div>'+lmIn('value','Value ($)',L.value||'', 'number')+'<div><label>Came in</label><input value="'+lmE(lmFmt(L.created_at))+'" disabled></div></div>'
+  +'<label class="lmchk"><input type="checkbox" data-f="no_auto"'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?' checked':'')+'> Pause automatic texts for this lead</label><p class="lmmut" style="margin:4px 0 0">'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?'No automatic follow-up, reminder or review texts will go to this lead.':'Automatic texts also stop on their own when the lead replies, books, or moves forward in the pipeline.')+'</p>'
   +(L.message?'<h4>What they wrote</h4><div class="lmcard lmpre">'+lmE(L.message)+'</div>':'')}
 function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet('appt',L.appt_at||'');
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
@@ -5835,18 +5880,18 @@ function lmAs(d,L){const mm=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
   +'<h4>Activity</h4>'+((d.activity||[]).length?(d.activity||[]).slice(0,15).map(a=>'<div class="lmcard">'+lmE(a.reason)+'<div class="lmmut">'+lmE(a.by||'')+' · '+lmE(lmFmt(a.at))+'</div></div>').join(''):'<p class="lmmut">No activity yet.</p>')}
 async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return j}catch(_){return {}}}
 // every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
-function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=String(el.value==null?'':el.value);
-  const cur=k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v})}
+function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=el.type==='checkbox'?(el.checked?'1':'0'):String(el.value==null?'':el.value);
+  const cur=k==='no_auto'?(L.no_auto?'1':'0'):k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v;else delete LM.edit[k]})}
 async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
   const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
   if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
   if(Object.keys(b).length>=2){lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}did++}
   if(!did){lmMsg('Nothing has been changed yet. Type a note, pick a date or edit a field, then press Update.');return}
   LM.changed=true;LM.edit={};await lmLoad();lmMsg('Saved.')}
-document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.value});
-document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg'))LM.edit[f]=e.target.value});
+document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.type==='checkbox'?(e.target.checked?'1':'0'):e.target.value});
+document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg')){LM.edit[f]=e.target.type==='checkbox'?(e.target.checked?'1':'0'):e.target.value;if(f==='no_auto')lmDraw()}});
 document.addEventListener('click',async e=>{const dl=document.getElementById('lmdlg');if(!dl||!e.target.closest('#lmdlg'))return;const t=e.target;
   if(t.id==='lmx'||t.id==='lmcn'){dl.close();return}
   if(t.dataset.t){LM.tab=t.dataset.t;lmDraw();return}
@@ -7345,6 +7390,7 @@ async function adminRouteCore(p, request, env, a0) {
     if (typeof b.follow_date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(b.follow_date)) date = b.follow_date;
     if (p === "/admin/lead" && typeof b.task === "string") follow = clean(b.task, 120); // what the follow-up is for, typed by hand
     const sets = ["stage = ?", "contacted = ?", "follow_up = ?", "follow_up_date = ?"], vals = [stage, stage === "new" ? 0 : 1, follow, date];
+    if (p === "/admin/lead" && typeof b.no_auto === "boolean") { sets.push("no_auto = ?"); vals.push(b.no_auto ? 1 : 0); logs.push([stage, stage, b.no_auto ? "Automatic texts paused for this lead" : "Automatic texts resumed for this lead"]); }
     if (moved) sets.push("stage_changed_at = datetime('now')");
     if (p === "/admin/lead") {
       if (Number.isFinite(b.value)) { sets.push("value = ?"); vals.push(Math.max(0, Math.min(10000000, Math.floor(b.value)))); }
