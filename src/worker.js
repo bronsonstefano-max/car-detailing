@@ -3021,6 +3021,9 @@ async function autoSend(env, a, step, lead) {
 async function autoSince(env) {
   const get = async () => (await env.DB.prepare("SELECT v FROM dial_settings WHERE k = 'auto_since'").first().catch(() => null) || {}).v || "";
   let v = await get();
+  // one-time reset: the intro sequence was texting leads from before it went live, so the start moment moves to now and only leads arriving after this are texted
+  const rf = await env.DB.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('auto_since_reset_v2')").run().catch(() => null);
+  if (rf && rf.meta && rf.meta.changes) { v = new Date().toISOString().slice(0, 19).replace("T", " "); await env.DB.prepare("INSERT INTO dial_settings (k, v) VALUES ('auto_since', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(v).run().catch(() => {}); return v; }
   if (!v) { await env.DB.prepare("INSERT OR IGNORE INTO dial_settings (k, v) VALUES ('auto_since', ?)").bind(new Date().toISOString().slice(0, 19).replace("T", " ")).run(); v = await get(); }
   return v;
 }
