@@ -85,6 +85,21 @@ run([`UPDATE leads SET created_at=datetime('now','-150 hours') WHERE id=502`, `U
 await tick();
 const fourth = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
 eq("96 hours after the third text the fourth goes out", [fourth.length, fourth[3]], [4, "Hey Came, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done."]);
+// the fifth and final text goes out 9 days after the lead came in
+eq("the final text waits for day 9", run([`SELECT COUNT(*) FROM messages WHERE lead_id=502`])[0][0][0], 4);
+run([`UPDATE leads SET created_at=datetime('now','-220 hours') WHERE id=502`]);
+await tick();
+const fifth = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
+eq("on day 9 the final text goes out with the prices and the texting number", [fifth.length, fifth[4]], [5, "Hey Came, I know it's been a couple days but wanted to check in & see if you were still thinking about getting a ceramic coating done? If you book for this week or the next we'll give you an extra $50 off. 5 year Ceramic Coating for $649 (Normally $1199) or our 8 year Ceramic Coating for $849 (normally $1499). Want me to get you in? - Bronson, Divine Detailers (305) 555-0000"]);
+eq("no sixth text is ever sent", (await (async () => { await tick(); return run([`SELECT COUNT(*) FROM messages WHERE lead_id=502`])[0][0][0]; })()), 5);
+// a lead that joins late (here: aged out of Contacted) is never sent a burst of old texts: the old steps are skipped, the final text waits for its day
+run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (508,'quote','Joined Late','3055500508','Ceramic Coating','aged',400,datetime('now','-200 hours'),1)`]);
+await tick();
+eq("a late joiner gets none of the old texts", [run([`SELECT COUNT(*) FROM messages WHERE lead_id=508`])[0][0][0], run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=508 AND status LIKE 'skipped%'`])[0][0][0]], [0, 4]);
+run([`UPDATE leads SET created_at=datetime('now','-220 hours') WHERE id=508`]);
+await tick();
+const late = run([`SELECT body FROM messages WHERE lead_id=508 ORDER BY id`])[0].map(r => r[0]);
+eq("then on day 9 only the final text goes out", [late.length, /^Hey Joined, I know it's been a couple days/.test(late[0] || "")], [1, true]);
 // a lead who replied is left to a person: nothing more is sent
 run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (507,'quote','Replied Early','3055500507','Ceramic Coating','new',400,datetime('now','-49 hours'),1)`, `INSERT INTO messages (lead_id,phone,direction,body,status,sid,by_user,auto,is_read) VALUES (507,'3055500507','in','yes still interested','received','SMr507','',0,0)`]);
 await tick();

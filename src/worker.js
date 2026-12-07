@@ -3076,7 +3076,14 @@ async function runAutomations(env) {
         const next = steps.find(s => !mine.some(r => r.step_id === s.id));
         if (!next) break;
         const last = mine.length ? Math.max(...mine.map(r => ms(r.at))) : 0, t = Date.now();
-        if (t < ms(l.anchor) + next.after_min * 60000 || (last && t < last + (next.gap_min || 0) * 60000)) break;
+        const dueAt = Math.max(ms(l.anchor) + next.after_min * 60000, last ? last + (next.gap_min || 0) * 60000 : 0);
+        if (t < dueAt) break;
+        if (t > dueAt + 864e5) { // more than a day late: skipped, never sent late (a lead that was out of the sequence for a while does not get a burst of old texts)
+          const at = new Date(dueAt).toISOString().slice(0, 19).replace("T", " ");
+          await env.DB.prepare("INSERT OR IGNORE INTO automation_runs (automation_id, lead_id, step_id, at, status) VALUES (?,?,?,?, 'skipped: too late')").bind(a.id, l.id, next.id, at).run();
+          mine.push({ lead_id: l.id, step_id: next.id, at });
+          continue;
+        }
         if (guard) await new Promise(r => setTimeout(r, 1500));
         const n = await autoSend(env, a, next, l);
         if (!n) break;
@@ -3114,11 +3121,12 @@ async function seedAutomations(db) {
 }
 // The two-text intro for new ceramic coating leads (added once; edit or switch it off on the Automations page). Both texts go out back to back.
 // It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
-const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 8 }, steps: [
+const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact", "aged"], services: ["coat"], business_hours: false, stop_on_reply: true, max_days: 12 }, steps: [
   { after_min: 0, gap_min: 0, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
   { after_min: 0, gap_min: 0, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
   { after_min: 2880, gap_min: 0, body: "What's up {first_name}, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson {crm_number}" },
   { after_min: 2880, gap_min: 5760, body: "Hey {first_name}, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done." },
+  { after_min: 12960, gap_min: 0, body: "Hey {first_name}, I know it's been a couple days but wanted to check in & see if you were still thinking about getting a ceramic coating done? If you book for this week or the next we'll give you an extra $50 off. 5 year Ceramic Coating for $649 (Normally $1199) or our 8 year Ceramic Coating for $849 (normally $1499). Want me to get you in? - Bronson, Divine Detailers {crm_number}" },
 ] };
 async function seedIntroAutomation(db) {
   const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
