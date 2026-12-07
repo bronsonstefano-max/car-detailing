@@ -32,7 +32,7 @@ await tick();
 eq("the new ceramic coating intro is added and active, the starter follow-up is switched off", run([`SELECT name, active FROM automations ORDER BY id`])[0].filter(r => /New lead/.test(r[0])), [["New lead follow-up", 0], ["New lead intro (ceramic coating)", 1]]);
 eq("a lead that came in after gets both intro texts back to back", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=502`])[0][0][0], 2);
 const intro = run([`SELECT body FROM messages WHERE lead_id=502 ORDER BY id`])[0].map(r => r[0]);
-eq("text 1 uses the first name and carries the first-text disclosure", [/^Hey Came! It's Bronson with Divine Detailers\./.test(intro[0] || ""), /STOP to opt out/.test(intro[0] || "")], [true, true]);
+eq("text 1 is sent exactly as written, nothing added", intro[0], "Hey Came! It's Bronson with Divine Detailers.");
 eq("text 2 is the ceramic coating question, word for word", intro[1], "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?");
 run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (505,'quote','Tint Person','3055500505','Window Tint','new',400,datetime('now'),1)`]);
 await tick();
