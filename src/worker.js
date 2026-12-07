@@ -3090,7 +3090,7 @@ async function runAutomations(env) {
           continue;
         }
         if (!hoursOk(next, new Date(t))) break;
-        if (guard) await new Promise(r => setTimeout(r, 1500));
+        if (guard) await new Promise(r => setTimeout(r, 4000));
         const n = await autoSend(env, a, next, l);
         if (!n) break;
         sent += n; mine.push({ lead_id: l.id, step_id: next.id, at: new Date().toISOString().slice(0, 19).replace("T", " ") });
@@ -3129,12 +3129,15 @@ async function seedAutomations(db) {
 // It replaces the starter "New lead follow-up", which would text the same new leads again, so that starter is switched off if it is still exactly as shipped.
 const NEW_LEAD_INTRO = { name: "New lead intro (ceramic coating)", kind: "sequence", active: 1, rules: { stages: ["new", "nocontact", "aged"], services: ["coat"], business_hours: true, stop_on_reply: true, max_days: 12 }, steps: [
   { after_min: 0, gap_min: 0, anytime: 1, body: "Hey {first_name}! It's Bronson with Divine Detailers." },
-  { after_min: 0, gap_min: 0, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
+  { after_min: 0, gap_min: 0, anytime: 1, body: "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?" },
   { after_min: 2880, gap_min: 0, body: "What's up {first_name}, we've only got a couple of ceramic coating spots left this week. Still interested? Just reply and I'll get you set up. -Bronson {crm_number}" },
   { after_min: 2880, gap_min: 5760, body: "Hey {first_name}, Bronson with Divine Detailers. If you are no longer interested in our ceramic coating special I can take you off our list. Let me know if this is still something you are looking at getting done." },
   { after_min: 12960, gap_min: 0, body: "Hey {first_name}, I know it's been a couple days but wanted to check in & see if you were still thinking about getting a ceramic coating done? If you book for this week or the next we'll give you an extra $50 off. 5 year Ceramic Coating for $649 (Normally $1199) or our 8 year Ceramic Coating for $849 (normally $1499). Want me to get you in? - Bronson, Divine Detailers {crm_number}" },
 ] };
 async function seedIntroAutomation(db) {
+  // Texts 1 and 2 are one message sent in two parts, so text 2 also goes out at any hour (fixes an intro already added earlier).
+  const f2 = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_pair_v1')").run().catch(() => null);
+  if (f2 && f2.meta && f2.meta.changes) await db.prepare("UPDATE automation_steps SET anytime = 1 WHERE pos = 1 AND after_min = 0 AND body = ?").bind(NEW_LEAD_INTRO.steps[1].body).run().catch(() => {});
   const f = await db.prepare("INSERT OR IGNORE INTO app_flags (k) VALUES ('automation_intro_v1')").run();
   if (!f.meta || !f.meta.changes) return;
   try {

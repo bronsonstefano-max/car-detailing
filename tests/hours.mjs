@@ -26,11 +26,11 @@ await fetch(`${T}/__scheduled`); await wait(2500);   // the first run stamps whe
 await wait(1500);
 const r = await fetch(`${T}/api/lead`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Hours Test", phone: "3055557001", email: "h@example.com", service: "Ceramic Coating", make: "BMW", model: "M4", year: "2024", sms_consent: "yes" }) });
 eq("the lead is received", (await r.json()).success, true);
-await wait(4500);
+await wait(9000);
 const msgs = () => run([`SELECT body FROM messages WHERE phone LIKE '%3055557001%' ORDER BY id`])[0].map(x => x[0]);
 const want1 = ["Hey Hours! It's Bronson with Divine Detailers."];
-const wantNow = MODE === "open" && bizNow ? [...want1, "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?"] : want1;
-eq(MODE === "night" ? "at night only the first text goes out, the moment the lead comes in" : (bizNow ? "in business hours both texts go out right away" : "outside business hours only the first text goes out"), msgs(), wantNow);
+const wantNow = true ? [...want1, "Saw you were interested in our ceramic coating special.\n\nQuick question: what's the condition of your vehicles paint?"] : want1;
+eq("texts 1 and 2 go out together, a few seconds apart, at any hour", msgs(), wantNow);
 await fetch(`${T}/__scheduled`); await wait(4500);
 eq("the next check changes nothing while the hours stay closed", msgs(), wantNow);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
