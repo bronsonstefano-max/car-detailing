@@ -104,5 +104,19 @@ eq("then on day 9 only the final text goes out", [late.length, /^Hey Joined, I k
 run([`INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (507,'quote','Replied Early','3055500507','Ceramic Coating','new',400,datetime('now','-49 hours'),1)`, `INSERT INTO messages (lead_id,phone,direction,body,status,sid,by_user,auto,is_read) VALUES (507,'3055500507','in','yes still interested','received','SMr507','',0,0)`]);
 await tick();
 eq("a lead who replied gets no automatic text", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=507`])[0][0][0], 0);
+// who the follow-up sequence never texts: paused by hand, has an appointment, or has moved forward in the pipeline (even if it later slid back)
+const mk = (id, extra = "", stage = "new") => `INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent${extra ? "," + extra[0] : ""}) VALUES (${id},'quote','Skip ${id}','30555006${id}','Ceramic Coating','${stage}',600,datetime('now'),1${extra ? "," + extra[1] : ""})`;
+run([mk(509, ["no_auto", "1"]), mk(510, ["appt_at", "'2026-12-20T10:00'"]), mk(511, null, "aged"), `INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (511,'new','booked','Moved','bronson')`, mk(512), mk(513)]);
+const apiLead = async body => (await fetch(`http://localhost:${PORT}/admin/lead`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) })).json();
+const paused = await apiLead({ id: 513, no_auto: true });
+const info513 = await (await fetch(`http://localhost:${PORT}/admin/dialer/lead?id=513`, { headers: { cookie } })).json();
+eq("the pause switch saves and shows on the lead", [paused.success, info513.lead.no_auto, (info513.activity || []).some(a => /Automatic texts paused/.test(a.reason || ""))], [true, 1, true]);
+await tick();
+const runsOf = id => run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=${id}`])[0][0][0];
+eq("paused, with an appointment, or progressed earlier: no automatic texts", [runsOf(509), runsOf(510), runsOf(511), runsOf(513)], [0, 0, 0, 0]);
+eq("a normal lead in the same run is texted", runsOf(512), 2);
+await apiLead({ id: 513, no_auto: false });
+await tick();
+eq("resuming a paused lead lets the sequence start", runsOf(513), 2);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);

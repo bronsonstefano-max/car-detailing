@@ -106,6 +106,7 @@ async function ensureTableRun(db) {
   if (dcols.length && !dcols.includes("flagged")) await db.prepare("ALTER TABLE dial_log ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("sms_marketing")) await db.prepare("ALTER TABLE leads ADD COLUMN sms_marketing INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("sms_consent")) await db.prepare("ALTER TABLE leads ADD COLUMN sms_consent INTEGER NOT NULL DEFAULT 0").run();
+  if (!cols.includes("no_auto")) await db.prepare("ALTER TABLE leads ADD COLUMN no_auto INTEGER NOT NULL DEFAULT 0").run(); // 1 = automatic texts paused for this lead by hand
   if (!cols.includes("urable_ref")) await db.batch([db.prepare("ALTER TABLE leads ADD COLUMN urable_ref TEXT"), db.prepare("ALTER TABLE leads ADD COLUMN urable_kind TEXT")]);
   if (!cols.includes("gbraid")) await db.batch([db.prepare("ALTER TABLE leads ADD COLUMN gbraid TEXT"), db.prepare("ALTER TABLE leads ADD COLUMN wbraid TEXT")]);
   if (!cols.includes("reminded_at")) await db.prepare("ALTER TABLE leads ADD COLUMN reminded_at TEXT").run();
@@ -1559,7 +1560,7 @@ async function adminPage(env, user = "") {
     const tel = (l.phone || "").replace(/[^\d+]/g, "");
     return `<article class="lead ${["done", "lost"].includes(l.stage) ? "done" : isNewish(l.stage) ? "new" : ""}" data-id="${l.id}" data-q="${esc([l.name, l.email, l.phone, String(l.phone || "").replace(/\D/g, ""), l.service, veh, l.message, src.label, src.detail].join(" ").toLowerCase())}" data-st="${isNewish(l.stage) ? "new" : "done"}" data-stg="${esc(l.stage)}" data-svc="${esc(String(l.service || "").toLowerCase())}" data-ad="${src.ad ? 1 : 0}">
       <div class="top"><div><h3>${esc(l.name || l.email)}</h3><div class="when" title="${esc(t.abs)} ET">${esc(t.ago)} &middot; ${esc(t.abs)}</div></div>
-        <div class="tags">${l.type === "newsletter" ? '<span class="tag nl">Newsletter</span>' : ""}${callTag(l)}${own ? `<span class="tag ${src.ad ? "ad" : ""}">${esc(src.label)}</span>` : ""}${l.type === "newsletter" ? "" : l.stage === "new" ? '<span class="tag hot">New</span>' : `<span class="tag ok">${esc(stageName(l.stage))}</span>`}${l.follow_up ? `<span class="tag fu">${esc(l.follow_up)}</span>` : ""}</div></div>
+        <div class="tags">${l.type === "newsletter" ? '<span class="tag nl">Newsletter</span>' : ""}${callTag(l)}${l.no_auto ? '<span class="tag">Texts paused</span>' : ""}${own ? `<span class="tag ${src.ad ? "ad" : ""}">${esc(src.label)}</span>` : ""}${l.type === "newsletter" ? "" : l.stage === "new" ? '<span class="tag hot">New</span>' : `<span class="tag ok">${esc(stageName(l.stage))}</span>`}${l.follow_up ? `<span class="tag fu">${esc(l.follow_up)}</span>` : ""}</div></div>
       <div class="grid">
         ${l.service ? `<div><label>Service</label>${esc(l.service)}${l.also_interested ? `<small>also: ${esc(l.also_interested)}</small>` : ""}</div>` : ""}
         ${offerOf(l.message) ? `<div><label>Offer</label>${esc(offerOf(l.message))}</div>` : ""}
@@ -1900,7 +1901,7 @@ async function remindTexts(env) {
       (SELECT COUNT(*) FROM stage_log s WHERE s.lead_id = l.id AND s.reason LIKE 'Texted%' AND s.reason NOT LIKE 'Texted: Message%') AS texts,
       (SELECT MAX(s.at) FROM stage_log s WHERE s.lead_id = l.id AND s.reason LIKE 'Texted%') AS last_text,
       (SELECT COUNT(*) FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in') AS replies
-    FROM leads l WHERE l.stage IN ('new','nocontact') AND l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' ${auto ? 'AND l.sms_consent = 1' : ''} AND l.created_at >= datetime('now','-8 days')
+    FROM leads l WHERE l.stage IN ('new','nocontact') AND COALESCE(l.no_auto,0) = 0 AND l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' ${auto ? 'AND l.sms_consent = 1' : ''} AND l.created_at >= datetime('now','-8 days')
     ORDER BY l.created_at LIMIT 300`).all()).results || [];
   const ms = x => new Date(String(x).replace(" ", "T") + "Z").getTime();
   let sent = 0;
@@ -3020,6 +3021,8 @@ async function autoSince(env) {
   if (!v) { await env.DB.prepare("INSERT OR IGNORE INTO dial_settings (k, v) VALUES ('auto_since', ?)").bind(new Date().toISOString().slice(0, 19).replace("T", " ")).run(); v = await get(); }
   return v;
 }
+// follow-up sequences never text a lead who has moved forward: an appointment, or any step past Contacted (quote sent, interested, deposit, booked, in shop, done), even if the lead later slides back
+const PROGRESSED_SQL = " AND COALESCE(l.appt_at,'') = '' AND NOT EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('quoted','interested','deposit','booked','working','done'))";
 async function runAutomations(env) {
   if (!env.DB || !autoMode(env)) return;
   await ensureTable(env.DB);
@@ -3039,7 +3042,7 @@ async function runAutomations(env) {
     if (rules.business_hours && env.AUTO_DIAL_ANYTIME !== "1" && !inBusinessHours()) continue;
     const runs = (await env.DB.prepare("SELECT lead_id, step_id, at FROM automation_runs WHERE automation_id = ?").bind(a.id).all()).results || [];
     if (a.kind === "appointment") {
-      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND appt_at >= date('now','-1 day') LIMIT 200").all()).results || [];
+      const rows = (await env.DB.prepare("SELECT id, name, phone, service, year, make, model, appt_at FROM leads WHERE stage = 'booked' AND appt_at IS NOT NULL AND sms_consent = 1 AND no_auto = 0 AND COALESCE(phone,'') != '' AND COALESCE(ip,'') != 'demo' AND appt_at >= date('now','-1 day') LIMIT 200").all()).results || [];
       for (const l of rows) {
         const at = etLocalToUtc(l.appt_at); if (!at) continue;
         for (const st of steps) {
@@ -3061,7 +3064,7 @@ async function runAutomations(env) {
     const svcSql = svc.length ? " AND (" + svc.map(() => "LOWER(l.service) LIKE ?").join(" OR ") + ")" : "";
     const rows = (await env.DB.prepare(`SELECT l.id, l.name, l.phone, l.service, l.year, l.make, l.model, l.appt_at, ${anchor} AS anchor,
         (SELECT COUNT(*) FROM messages m WHERE m.lead_id = l.id AND m.direction = 'in' AND m.at >= ${anchor}) AS replies
-      FROM leads l WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' AND l.sms_consent = 1
+      FROM leads l WHERE l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo' AND COALESCE(l.phone,'') != '' AND l.sms_consent = 1 AND COALESCE(l.no_auto,0) = 0${a.kind === "sequence" ? PROGRESSED_SQL : ""}
         AND l.stage IN (${useStages.map(() => "?").join(",")}) AND ${anchor} >= datetime('now', ?) AND ${anchor} >= ?${svcSql} ORDER BY ${anchor} LIMIT 300`)
       .bind(...useStages, `-${days} days`, since, ...svc.map(x => "%" + x + "%")).all()).results || [];
     for (const l of rows) {
@@ -3218,7 +3221,7 @@ ${bnav("automations", tc, true)}
 <main>
 <div id="ban" class="ban">Loading...</div>
 <div class="top"><h2 style="margin:0">Text automations</h2><button class="btn g" id="newb" type="button">+ New campaign</button></div>
-<p class="note">Automations text leads who ticked the text-message box, in order, on the timing you set. They never text before 8 AM or after 9 PM Eastern, skip anyone who replied STOP, and can stop when the lead replies.</p>
+<p class="note">Automations text leads who ticked the text-message box, in order, on the timing you set. They never text before 8 AM or after 9 PM Eastern, skip anyone who replied STOP, and can stop when the lead replies. Follow-up sequences also skip any lead who has an appointment or has moved forward (quote sent, interested, deposit, booked, in shop, completed), and any lead you paused by hand in the lead window (&ldquo;Pause automatic texts for this lead&rdquo;).</p>
 <div id="list" style="display:flex;flex-direction:column;gap:10px"></div>
 <div class="top" style="margin-top:14px"><h2 style="margin:0">Promotional campaigns</h2><button class="btn g" id="cnew" type="button">+ New promotional campaign</button></div>
 <p class="note">One-off promotional texts to a group you choose. They go Monday to Saturday, 9 AM to 6 PM Eastern, never to a number that replied STOP. Nothing is added to your message, so put any opt-out line in it yourself.</p>
@@ -3841,7 +3844,7 @@ async function dialerQueue(env, url) {
 async function dialerLead(env, id) {
   await ensureTable(env.DB);
   if (!Number.isInteger(id)) return json({ success: false }, 400);
-  const lead = await env.DB.prepare("SELECT id, type, follow_up, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered FROM leads WHERE id = ?").bind(id).first();
+  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered FROM leads WHERE id = ?").bind(id).first();
   if (!lead) return json({ success: false }, 404);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const [dials, recs, cnotes, trs, msgs, log] = await Promise.all([
@@ -5817,7 +5820,7 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 .lmc input,.lmc select,.lmc textarea{width:100%;background:#10151b;border:1px solid #232b34;color:#fff;border-radius:8px;padding:10px 12px;font:inherit;font-size:14px;min-height:42px;color-scheme:dark;box-sizing:border-box}.lmc input:disabled{color:#8a939e}.lmc textarea{min-height:90px}
 .lmcard{background:#10151b;border:1px solid #1b2128;border-radius:10px;padding:11px 14px;margin-bottom:8px;font-size:14px}.lmmut{color:#7c838d;font-size:12.5px}.lmpre{white-space:pre-wrap;overflow-wrap:anywhere}
 .lmempty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 10px;color:#8a939e;text-align:center}.lmempty b{color:#e8eaed}.lmcard audio{width:100%;margin-top:8px}
-.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
+.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
 .lmf{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid #1b2128;flex-wrap:wrap}.lmfl{display:flex;flex-direction:column;gap:2px;font-size:12px;color:#7c838d}
 .lma{display:flex;gap:8px}.lma button{border:1px solid #2a323b;background:#151a21;color:#e8eaed;border-radius:8px;padding:9px 20px;font:inherit;font-weight:700;cursor:pointer}.lma .lmup{background:#32cd32;border-color:#32cd32;color:#04120a}.lma .lmdel{color:#ff8a8a;border-color:#4a2a2a}
 @media(max-width:760px){.lm{width:calc(100% - 16px);height:min(var(--vvh,100dvh) - 20px,calc(100dvh - 20px))}body.kb .lm{inset:auto;top:calc(var(--vvt,0px) + 10px);left:8px;right:8px;margin:0!important}.lmh{padding:14px 16px 10px}.lmh h3{font-size:16px}.lmh p{display:none}.lmb{flex-direction:column}.lmn{width:auto;flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #1b2128;padding:8px;-webkit-overflow-scrolling:touch}.lmn button{white-space:nowrap;flex:none}.lmg{grid-template-columns:1fr}.lmc{padding:14px 16px}.lmf{padding:10px 14px}}
@@ -5844,6 +5847,7 @@ function lmOv(d,L){const st=lmGet('stage',L.stage);
   return '<h4>Contact details</h4><div class="lmg">'+lmIn('name','Name',L.name)+lmIn('email','Email',L.email,'email')+lmIn('phone','Phone',L.phone,'tel')+lmIn('service','Service',L.service)+'</div>'
   +'<h4>Vehicle</h4><div class="lmg">'+lmIn('year','Year',L.year)+lmIn('make','Make',L.make)+lmIn('model','Model',L.model)+'<div></div></div>'
   +'<h4>Opportunity details</h4><div class="lmg"><div><label>Stage</label><select data-f="stage">'+LM_STAGES.map(s=>'<option value="'+s[0]+'"'+(s[0]===st?' selected':'')+'>'+lmE(s[1])+'</option>').join('')+'</select></div><div><label>Status</label><input value="'+lmStatus(st)+'" disabled></div>'+lmIn('value','Value ($)',L.value||'', 'number')+'<div><label>Came in</label><input value="'+lmE(lmFmt(L.created_at))+'" disabled></div></div>'
+  +'<label class="lmchk"><input type="checkbox" data-f="no_auto"'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?' checked':'')+'> Pause automatic texts for this lead</label><p class="lmmut" style="margin:4px 0 0">'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?'No automatic follow-up, reminder or review texts will go to this lead.':'Automatic texts also stop on their own when the lead replies, books, or moves forward in the pipeline.')+'</p>'
   +(L.message?'<h4>What they wrote</h4><div class="lmcard lmpre">'+lmE(L.message)+'</div>':'')}
 function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet('appt',L.appt_at||'');
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
@@ -5865,18 +5869,18 @@ function lmAs(d,L){const mm=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
   +'<h4>Activity</h4>'+((d.activity||[]).length?(d.activity||[]).slice(0,15).map(a=>'<div class="lmcard">'+lmE(a.reason)+'<div class="lmmut">'+lmE(a.by||'')+' · '+lmE(lmFmt(a.at))+'</div></div>').join(''):'<p class="lmmut">No activity yet.</p>')}
 async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return j}catch(_){return {}}}
 // every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
-function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=String(el.value==null?'':el.value);
-  const cur=k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v})}
+function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=el.type==='checkbox'?(el.checked?'1':'0'):String(el.value==null?'':el.value);
+  const cur=k==='no_auto'?(L.no_auto?'1':'0'):k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v;else delete LM.edit[k]})}
 async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
   const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
   if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
   if(Object.keys(b).length>=2){lmMsg('Saving...');const j=await lmPost('/admin/lead',b);if(!j.success){lmMsg(j.message||'Could not save. Try again.',true);return}did++}
   if(!did){lmMsg('Nothing has been changed yet. Type a note, pick a date or edit a field, then press Update.');return}
   LM.changed=true;LM.edit={};await lmLoad();lmMsg('Saved.')}
-document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.value});
-document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg'))LM.edit[f]=e.target.value});
+document.addEventListener('input',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(!f||!e.target.closest('#lmdlg'))return;LM.edit[f]=e.target.type==='checkbox'?(e.target.checked?'1':'0'):e.target.value});
+document.addEventListener('change',e=>{const f=e.target&&e.target.dataset&&e.target.dataset.f;if(f&&e.target.closest('#lmdlg')){LM.edit[f]=e.target.type==='checkbox'?(e.target.checked?'1':'0'):e.target.value;if(f==='no_auto')lmDraw()}});
 document.addEventListener('click',async e=>{const dl=document.getElementById('lmdlg');if(!dl||!e.target.closest('#lmdlg'))return;const t=e.target;
   if(t.id==='lmx'||t.id==='lmcn'){dl.close();return}
   if(t.dataset.t){LM.tab=t.dataset.t;lmDraw();return}
@@ -7375,6 +7379,7 @@ async function adminRouteCore(p, request, env, a0) {
     if (typeof b.follow_date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(b.follow_date)) date = b.follow_date;
     if (p === "/admin/lead" && typeof b.task === "string") follow = clean(b.task, 120); // what the follow-up is for, typed by hand
     const sets = ["stage = ?", "contacted = ?", "follow_up = ?", "follow_up_date = ?"], vals = [stage, stage === "new" ? 0 : 1, follow, date];
+    if (p === "/admin/lead" && typeof b.no_auto === "boolean") { sets.push("no_auto = ?"); vals.push(b.no_auto ? 1 : 0); logs.push([stage, stage, b.no_auto ? "Automatic texts paused for this lead" : "Automatic texts resumed for this lead"]); }
     if (moved) sets.push("stage_changed_at = datetime('now')");
     if (p === "/admin/lead") {
       if (Number.isFinite(b.value)) { sets.push("value = ?"); vals.push(Math.max(0, Math.min(10000000, Math.floor(b.value)))); }
