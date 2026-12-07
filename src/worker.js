@@ -3026,8 +3026,8 @@ async function autoSince(env) {
   if (!v) { await env.DB.prepare("INSERT OR IGNORE INTO dial_settings (k, v) VALUES ('auto_since', ?)").bind(new Date().toISOString().slice(0, 19).replace("T", " ")).run(); v = await get(); }
   return v;
 }
-// follow-up sequences never text a lead who has moved forward: an appointment, or any step past Contacted (quote sent, interested, deposit, booked, in shop, done), even if the lead later slides back
-const PROGRESSED_SQL = " AND COALESCE(l.appt_at,'') = '' AND NOT EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('quoted','interested','deposit','booked','working','done'))";
+// follow-up sequences never text a lead who has moved forward: an appointment, or a deposit paid / booked / in shop / done (quoted and interested leads still get the texts), even if the lead later slides back
+const PROGRESSED_SQL = " AND COALESCE(l.appt_at,'') = '' AND NOT EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('deposit','booked','working','done'))";
 async function runAutomations(env) {
   if (!env.DB || !autoMode(env)) return;
   await ensureTable(env.DB);
