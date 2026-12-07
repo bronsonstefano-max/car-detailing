@@ -3077,6 +3077,8 @@ async function runAutomations(env) {
     for (const l of rows) {
       if (rules.stop_on_reply !== false && l.replies) continue; // they answered: a person takes over
       const mine = runs.filter(r => r.lead_id === l.id);
+      // a sequence never starts on a lead you have already talked to (texted by hand, a text from them, or a call logged)
+      if (!mine.length && a.kind === "sequence" && await env.DB.prepare("SELECT 1 FROM messages WHERE lead_id = ? AND (direction = 'in' OR COALESCE(auto,0) = 0) UNION ALL SELECT 1 FROM call_recordings WHERE lead_id = ? UNION ALL SELECT 1 FROM call_notes WHERE lead_id = ? LIMIT 1").bind(l.id, l.id, l.id).first().catch(() => null)) continue;
       // a lead's due steps go out in order; steps with no wait between them (like a two-text intro) go out back to back, a moment apart
       for (let guard = 0; guard < steps.length; guard++) {
         const next = steps.find(s => !mine.some(r => r.step_id === s.id));
