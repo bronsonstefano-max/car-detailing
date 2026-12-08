@@ -1104,38 +1104,51 @@ a.b{display:block;background:#32cd32;color:#04120a;font-weight:800;text-decorati
 <body><main><p>Tap to call</p><a class="b" href="tel:${esc(tel)}">Call ${esc(label)}</a></main></body></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" } });
 }
 
-// Tells Meta which ad leads turned into paid jobs, so it can find more people like them (Conversions API, "conversion leads").
-// A lead from a Meta Instant Form (its Meta lead ID is saved as "meta:<id>") that reaches Deposit collected, or any stage after it, is sent once as one event.
-// Needs META_DATASET_ID and the secret META_CAPI_TOKEN; META_CAPI_EVENT (default Purchase) names the event, META_TEST_CODE sends it as a test event instead.
+// Tells Meta how its ad leads move through your funnel, so it can find more people like the ones who pay a deposit (Conversions API, qualified leads).
+// A lead from a Meta Instant Form (its Meta lead ID is saved as "meta:<id>") sends two events, each once: "Lead" when it comes in, and "Deposit collected" when it reaches that stage or any stage after it.
+// Needs META_DATASET_ID and the secret META_CAPI_TOKEN. Optional: META_API_VERSION (default v27.0), META_TEST_CODE (sends test events), META_EVENT_LEAD / META_EVENT_DEPOSIT (the event names).
 async function sha256hex(t) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); }
 async function sendMetaDeposits(env) {
   if (!env.DB || !env.META_DATASET_ID || !env.META_CAPI_TOKEN) return;
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS meta_events (lead_id INTEGER PRIMARY KEY, sent_at TEXT NOT NULL DEFAULT (datetime('now')), status TEXT, detail TEXT)").run();
-  const rows = (await env.DB.prepare(`SELECT l.id, l.call_id, l.email, l.phone, l.value,
-      (SELECT MIN(g.at) FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('booked','working','done')) AS at
-    FROM leads l WHERE l.call_id LIKE 'meta:%' AND NOT EXISTS (SELECT 1 FROM meta_events e WHERE e.lead_id = l.id AND e.status != 'retry')
-      AND EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('booked','working','done')) ORDER BY l.id LIMIT 20`).all()).results || [];
-  const base = (env.META_API_BASE || "https://graph.facebook.com").replace(/\/+$/, "");
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS meta_events (lead_id INTEGER NOT NULL, kind TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT (datetime('now')), status TEXT, detail TEXT, PRIMARY KEY (lead_id, kind))").run();
+  const DEP = "g.to_stage IN ('booked','working','done')";
+  // leads from the last 7 days (the window Meta takes for these events) that still owe an event
+  const rows = (await env.DB.prepare(`SELECT l.id, l.call_id, l.email, l.phone, l.value, l.created_at, (SELECT MIN(g.at) FROM stage_log g WHERE g.lead_id = l.id AND ${DEP}) AS dep_at,
+      (SELECT status FROM meta_events e WHERE e.lead_id = l.id AND e.kind = 'lead') AS s_lead, (SELECT status FROM meta_events e WHERE e.lead_id = l.id AND e.kind = 'deposit') AS s_dep
+    FROM leads l WHERE l.call_id LIKE 'meta:%' AND l.created_at >= datetime('now','-7 days')
+      AND (COALESCE((SELECT status FROM meta_events e WHERE e.lead_id = l.id AND e.kind = 'lead'),'retry') = 'retry'
+        OR (EXISTS (SELECT 1 FROM stage_log g WHERE g.lead_id = l.id AND ${DEP}) AND COALESCE((SELECT status FROM meta_events e WHERE e.lead_id = l.id AND e.kind = 'deposit'),'retry') = 'retry'))
+    ORDER BY l.id LIMIT 20`).all()).results || [];
+  const base = (env.META_API_BASE || "https://graph.facebook.com").replace(/\/+$/, ""), ver = env.META_API_VERSION || "v27.0";
+  const toUnix = (t, fallback) => Math.min(Math.floor(Date.parse(String(t || "").replace(" ", "T") + "Z") / 1000) || fallback, Math.floor(Date.now() / 1000));
   for (const l of rows) {
     const metaId = String(l.call_id).replace(/^meta:/, "").replace(/\D/g, "");
     const ud = {};
     if (l.email) ud.em = [await sha256hex(String(l.email).trim().toLowerCase())];
     const ph = e164(l.phone).replace(/\D/g, ""); if (ph) ud.ph = [await sha256hex(ph)];
-    const at = Math.floor(Date.parse(String(l.at || "").replace(" ", "T") + "Z") / 1000) || Math.floor(Date.now() / 1000);
-    // Meta's lead IDs are long numbers: written into the JSON as digits so none are lost
-    let data = JSON.stringify([{ event_name: env.META_CAPI_EVENT || "Purchase", event_time: Math.min(at, Math.floor(Date.now() / 1000)), action_source: "system_generated", event_id: "crm-deposit-" + l.id,
-      user_data: { ...ud, lead_id: "@@LEAD@@" }, custom_data: { value: Number(l.value) || 0, currency: "USD", event_source: "crm", lead_event_source: "Divine Detailers CRM" } }]).replace('"@@LEAD@@"', metaId || "0");
-    let status = "sent", detail = "";
-    if (!metaId) { status = "skipped"; detail = "no Meta lead ID"; }
-    else try {
-      const body = `{"data":${data}${env.META_TEST_CODE ? `,"test_event_code":${JSON.stringify(env.META_TEST_CODE)}` : ""}}`;
-      const r = await fetch(`${base}/v21.0/${encodeURIComponent(env.META_DATASET_ID)}/events?access_token=${encodeURIComponent(env.META_CAPI_TOKEN)}`, { method: "POST", headers: { "content-type": "application/json" }, body });
-      detail = (await r.text()).slice(0, 300);
-      if (!r.ok) { status = "failed"; }
-    } catch (e) { status = "failed"; detail = String(e && e.message || e).slice(0, 300); }
-    // a failure is tried again on the next run, up to the day's limit; a success or a skip is final
-    if (status === "failed") { const prev = await env.DB.prepare("SELECT detail FROM meta_events WHERE lead_id = ?").bind(l.id).first(); const n = (prev ? Number((/^try (\d+)/.exec(prev.detail) || [])[1]) || 1 : 0) + 1; if (n >= 5) { await env.DB.prepare("INSERT OR REPLACE INTO meta_events (lead_id, status, detail) VALUES (?,?,?)").bind(l.id, "gave up", detail).run(); } else await env.DB.prepare("INSERT OR REPLACE INTO meta_events (lead_id, status, detail) VALUES (?,?,?)").bind(l.id, "retry", "try " + n + ": " + detail).run().catch(() => {}); continue; }
-    await env.DB.prepare("INSERT OR REPLACE INTO meta_events (lead_id, status, detail) VALUES (?,?,?)").bind(l.id, status, detail).run();
+    const events = [];
+    if ((l.s_lead || "retry") === "retry") events.push(["lead", env.META_EVENT_LEAD || "Lead", toUnix(l.created_at, 0), null]);
+    if (l.dep_at && (l.s_dep || "retry") === "retry") events.push(["deposit", env.META_EVENT_DEPOSIT || "Deposit collected", toUnix(l.dep_at, 0), Number(l.value) || 0]);
+    for (const [kind, name, t, val] of events) {
+      const cd = { event_source: "crm", lead_event_source: "Divine Detailers CRM" }; if (val !== null) { cd.value = val; cd.currency = "USD"; }
+      // Meta's lead IDs are long numbers: written into the JSON as digits so none are lost
+      const data = JSON.stringify([{ event_name: name, event_time: t, action_source: "system_generated", event_id: `crm-${kind}-${l.id}`, user_data: { ...ud, lead_id: "@@LEAD@@" }, custom_data: cd }]).replace('"@@LEAD@@"', metaId || "0");
+      let status = "sent", detail = "";
+      if (!metaId) { status = "skipped"; detail = "no Meta lead ID"; }
+      else try {
+        const body = `{"data":${data}${env.META_TEST_CODE ? `,"test_event_code":${JSON.stringify(env.META_TEST_CODE)}` : ""}}`;
+        const r = await fetch(`${base}/${ver}/${encodeURIComponent(env.META_DATASET_ID)}/events?access_token=${encodeURIComponent(env.META_CAPI_TOKEN)}`, { method: "POST", headers: { "content-type": "application/json" }, body });
+        detail = (await r.text()).slice(0, 300);
+        if (!r.ok) status = "failed";
+      } catch (e) { status = "failed"; detail = String(e && e.message || e).slice(0, 300); }
+      if (status === "failed") {
+        // tried again on the next runs, up to 5 times
+        const prev = await env.DB.prepare("SELECT detail FROM meta_events WHERE lead_id = ? AND kind = ?").bind(l.id, kind).first(), n = (prev ? Number((/^try (\d+)/.exec(prev.detail) || [])[1]) || 1 : 0) + 1;
+        await env.DB.prepare("INSERT OR REPLACE INTO meta_events (lead_id, kind, status, detail) VALUES (?,?,?,?)").bind(l.id, kind, n >= 5 ? "gave up" : "retry", n >= 5 ? detail : "try " + n + ": " + detail).run().catch(() => {});
+        continue;
+      }
+      await env.DB.prepare("INSERT OR REPLACE INTO meta_events (lead_id, kind, status, detail) VALUES (?,?,?,?)").bind(l.id, kind, status, detail).run();
+    }
   }
 }
 async function notify(env, lead, base) {
