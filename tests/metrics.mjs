@@ -180,12 +180,14 @@ const m1 = await metaPost({ lead_id: "L695", full_name: "Offer Seven", phone_num
 const m2 = await metaPost({ lead_id: "L000", full_name: "Offer Default", phone_number: "3055500696", service: "Window Tint" });
 const mq = (await get("/admin/dialer/queue?mode=smart")).leads || [], mv = Object.fromEntries(mq.map(l => [String(l.phone), [l.phone, l.value, l.message || ""]]));
 eq("a Meta lead takes the offer price a Zap passes", [m1.success, mv["3055500695"] && mv["3055500695"][1], /offer: \$695 tint offer/i.test(mv["3055500695"] ? mv["3055500695"][2] : ""), /Value: 695/.test(mv["3055500695"] ? mv["3055500695"][2] : "")], [true, 695, true, false]);
+const m3 = await metaPost({ lead_id: "LT1", full_name: "Timing Lead", phone_number: "3055500697", service: "Ceramic Coating", value: "695", "When they are looking to book?": "Within 2 weeks" });
 eq("without a price the service default is used", [m2.success, mv["3055500696"] && mv["3055500696"][1] > 0], [true, true]);
 // auto-dial is permanently off: even with AUTO_DIAL=1 a new lead rings nobody and leaves no auto-dial trace
 await new Promise(r => setTimeout(r, 1500));
 const adId = (mq.find(l => String(l.phone) === "3055500695") || {}).id, adInfo = adId ? await get("/admin/dialer/lead?id=" + adId) : {};
 eq("a new lead triggers no automatic dial, even with AUTO_DIAL=1", [!!adId, (adInfo.activity || []).some(a => /auto-dial/i.test(a.reason || ""))], [true, false]);
 const leadsHtml = await (await fetch(B + "/admin", { headers: { cookie } })).text();
+eq("the lead card shows when they want to book", [m3.success, leadsHtml.includes("<label>Wants to book</label>Within 2 weeks")], [true, true]);
 eq("the lead card shows the offer by name, not the raw form/ad line", [leadsHtml.includes("<label>Offer</label>$695 tint offer"), /&ldquo;[^<]*form name:/i.test(leadsHtml)], [true, false]);
 // a task typed by hand (what to do + the day) is saved on the lead
 const tkId = (mq.find(l => String(l.phone) === "3055500695") || {}).id;

@@ -764,7 +764,7 @@ async function handleMeta(request, env, url, ctx) {
   const known = new Set(["name", "fullname", "firstname", "lastname", "customername", "contactname", "yourname", "phone", "phonenumber", "email", "emailaddress", "service", "vehicle", "car", "make", "year", "model", "leadid", "leadgenid", "id", "campaignname", "campaign", "utmcampaign", "adname", "adsetname", "formname", "platform", "offer", "offername", "value", "offerprice", "offervalue", "price", "dealvalue", "amount", "message", "notes", "comments", "key"]);
   const pretty = k => (/[\s?]/.test(k) ? k.trim() : k.replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase()));
   let carAnswer = "", yearAns = "", makeAns = "", modelAns = "";
-  const answers = [];
+  const answers = []; let timing = "";
   for (const [k, v] of Object.entries(d)) {
     if (v === undefined || v === null || typeof v === "object" || String(v).trim() === "") continue;
     const nk = norm(k);
@@ -775,6 +775,8 @@ async function handleMeta(request, env, url, ctx) {
     if (/model/.test(nk) && !/make/.test(nk)) { modelAns = modelAns || String(v); continue; }
     if (/make|model|vehicle|^car/.test(nk)) { carAnswer = carAnswer || String(v); continue; }
     const label = pretty(k).replace(/[:\s]+$/, "");
+    // the "when would you like to book / claim this offer?" answer rides in the new-lead alert
+    if (!timing && /(when|how soon).*(book|claim|get|start|schedul)|looking to (book|claim)|timeframe|timeline/i.test(k)) timing = String(v).replace(/\s+/g, " ").trim().slice(0, 80);
     answers.push(label + (label.endsWith("?") ? " " : ": ") + String(v).trim());
   }
   const msg = clean([pick("message", "notes", "comments"), answers.join("\n"), extras].filter(Boolean).join("\n"), MAX.message);
@@ -786,7 +788,7 @@ async function handleMeta(request, env, url, ctx) {
   const ins = await env.DB.prepare(`INSERT INTO leads (type,name,email,phone,service,also_interested,make,year,model,message,page,referrer,gclid,gbraid,wbraid,utm_source,utm_medium,utm_campaign,utm_term,call_id,ip,user_agent,value)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(lead.type, lead.name, lead.email, lead.phone, lead.service, lead.also_interested, lead.make, lead.year, lead.model, lead.message, lead.page, lead.referrer, lead.gclid, lead.gbraid, lead.wbraid, lead.utm_source, lead.utm_medium, lead.utm_campaign, lead.utm_term, key, "", "meta-instant-form", offerVal || defaultValue(lead.service)).run();
-  const newLead = { ...lead, value: offerVal || defaultValue(lead.service), id: ins.meta && ins.meta.last_row_id };
+  const newLead = { ...lead, value: offerVal || defaultValue(lead.service), timing, id: ins.meta && ins.meta.last_row_id };
   // the Instant Form has a required text-message consent box, so a Meta lead has agreed to texts. META_SMS_CONSENT=1 says so for every lead; otherwise a consent-looking answer on the form has to be ticked
   const consentAns = Object.entries(nd).find(([k, v]) => /consent|agree|optin|sms|text/.test(k) && !/^(no|false|0|)$/i.test(String(v).trim()));
   if (newLead.id && (env.META_SMS_CONSENT === "1" || env.META_SMS_MARKETING === "1" || consentAns)) await env.DB.prepare("UPDATE leads SET sms_consent = 1 WHERE id = ?").bind(newLead.id).run().catch(() => {});
@@ -1109,18 +1111,19 @@ async function notify(env, lead, base) {
   // "$695 Ceramic Coating": the offer's price leads the service so the alert says what the job is worth
   const val = Number(lead.value) || defaultValue(lead.service), what = [val > 0 ? "$" + Math.round(val).toLocaleString("en-US") : "", lead.service].filter(Boolean).join(" ");
   // `text` is a ready-written line, so Zapier (or anything else) can pass it straight on as an SMS or chat message
-  const line = lead.type === "newsletter" ? `Newsletter signup: ${lead.email}` : `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}. ${lead.phone}. Call now. ${link}`;
+  const when = lead.timing ? `Wants it: ${lead.timing}` : "";
+  const line = lead.type === "newsletter" ? `Newsletter signup: ${lead.email}` : `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}${when ? ". " + when : ""}. ${lead.phone}. Call now. ${link}`;
   if (env.LEAD_WEBHOOK_URL) jobs.push(fetch(env.LEAD_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...lead, text: line, crm_link: link, phone_e164: e164(lead.phone), phone_display: prettyPhone(lead.phone), call_link: goLink(env, base, lead.id, lead.phone) }) }).catch(() => {}));
   if (lead.type === "newsletter") {
     jobs.push(sendEmail(env, { to: env.NOTIFY_TO, subject: `Newsletter signup: ${lead.email}`, html: `<p>${esc(lead.email)} joined the newsletter.</p>` }));
   } else {
     const rows = Object.entries(lead).filter(([, v]) => v).map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#666">${esc(k)}</td><td style="padding:4px 0"><b>${esc(v)}</b></td></tr>`).join("");
-    const text = `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}. ${lead.phone}. Call now, answer fast wins the job. ${link}`;
-    const html = `<p style="font-size:16px"><b>New lead: ${esc(lead.name)}</b> &middot; ${esc(what)}${veh ? " &middot; " + esc(veh) : ""}</p>
+    const text = `NEW LEAD: ${lead.name}, ${what}${veh ? ", " + veh : ""}${when ? ". " + when : ""}. ${lead.phone}. Call now, answer fast wins the job. ${link}`;
+    const html = `<p style="font-size:16px"><b>New lead: ${esc(lead.name)}</b> &middot; ${esc(what)}${veh ? " &middot; " + esc(veh) : ""}</p>${when ? `<p style="font-size:15px"><b>${esc(when)}</b></p>` : ""}
       <p><a href="tel:${esc(lead.phone)}" style="background:#32cd32;color:#04120a;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700">Call ${esc(lead.phone)}</a>
       &nbsp; <a href="${esc(link)}">Open in CRM</a></p><table>${rows}</table>`;
     jobs.push(alertTeam(env, { subject: `New lead: ${lead.name} (${what}${veh ? ", " + veh : ""})`, text, html,
-      push: { title: "New Lead Incoming", message: [lead.name, what, veh].filter(Boolean).join(", "), click: lead.id ? crmLink(env, base, `/admin/pipeline#id=${lead.id}`) : crmLink(env, base, "/admin/today") } }));
+      push: { title: "New Lead Incoming", message: [lead.name, what, veh, lead.timing ? "Wants: " + lead.timing : ""].filter(Boolean).join(", "), click: lead.id ? crmLink(env, base, `/admin/pipeline#id=${lead.id}`) : crmLink(env, base, "/admin/today") } }));
     // optional confirmation to the customer (needs a verified sending domain at Resend: set NOTIFY_FROM and AUTO_REPLY=1)
     if (env.AUTO_REPLY === "1" && lead.email) {
       jobs.push(sendEmail(env, {
@@ -1528,6 +1531,10 @@ const hasClick = l => !!(l && (l.gclid || l.gbraid || l.wbraid));
 // the shop login never sees where a lead came from: campaign, ad, keyword, landing page, form name and click ids are blanked before the page is built
 const AD_LINE = /^(form name|ad name|adset name|platform|campaign|keyword)\s*:/i;
 // a Meta lead's message carries "form name: ... · ad name: ... · offer: ..." on one line. The card shows the offer by name; the full line stays in the lead's details.
+// The Meta form's "when would you like to book / claim this offer?" answer is saved in the lead's message as "Question: answer"; pages show it as its own line.
+// TIMING_JS is the same lookup for the browser pages (var, so a page that gets it twice does not clash).
+const TIMING_JS = String.raw`var timingMsg=function(m){var R=/(when|how soon).*(book|claim|get|start|schedul)|looking to (book|claim)|timeframe|timeline/i;var L=String(m||'').split('\n');for(var i=0;i<L.length;i++){var s=L[i].trim();if(!s||/^(form name|ad name|adset name|platform|offer):/i.test(s))continue;var q=s.indexOf('?'),c=s.indexOf(':'),k=q>3&&q<140?q:c;if(k>3&&R.test(s.slice(0,k))){var a=s.slice(k+1).trim();if(a)return a.slice(0,80)}}return''};`;
+const timingOf = m => { const R = /(when|how soon).*(book|claim|get|start|schedul)|looking to (book|claim)|timeframe|timeline/i; for (const line of String(m || "").split("\n")) { const s = line.trim(); if (!s || /^(form name|ad name|adset name|platform|offer):/i.test(s)) continue; const q = s.indexOf("?"), c = s.indexOf(":"), k = q > 3 && q < 140 ? q : c; if (k > 3 && R.test(s.slice(0, k))) { const a = s.slice(k + 1).trim(); if (a) return a.slice(0, 80); } } return ""; };
 const offerOf = m => { const r = /(?:^|\u00b7\s*)offer:\s*([^\u00b7\n]+)/i.exec(String(m || "")); return r ? r[1].trim() : ""; };
 const msgNoMeta = m => String(m || "").split("\n").map(line => line.split(" \u00b7 ").filter(seg => !/^(form name|ad name|adset name|platform|offer)\s*:/i.test(seg.trim())).join(" \u00b7 ")).filter(x => x.trim()).join("\n");
 const noAds = l => ({
@@ -1567,6 +1574,7 @@ async function adminPage(env, user = "") {
       <div class="grid">
         ${l.service ? `<div><label>Service</label>${esc(l.service)}${l.also_interested ? `<small>also: ${esc(l.also_interested)}</small>` : ""}</div>` : ""}
         ${offerOf(l.message) ? `<div><label>Offer</label>${esc(offerOf(l.message))}</div>` : ""}
+        ${timingOf(l.message) ? `<div><label>Wants to book</label>${esc(timingOf(l.message))}</div>` : ""}
         ${veh ? `<div><label>Vehicle</label>${esc(veh)}</div>` : ""}
         ${src.detail ? `<div><label>Campaign</label>${esc(src.detail)}</div>` : ""}
         ${l.page ? `<div><label>Landed on</label>${esc(l.page)}</div>` : ""}
@@ -1765,6 +1773,7 @@ M.addEventListener&&M.addEventListener('change',draw);
 board.addEventListener('click',e=>{const m=e.target.closest('[data-more]');if(m){LIM[m.dataset.more]=lim(m.dataset.more)+60;draw()}});
 document.getElementById('tabs').addEventListener('click',e=>{const t=e.target.closest('[data-tab]');if(t){cur=t.dataset.tab;draw();window.scrollTo({top:0})}});
 const SN=k=>(S.find(x=>x[0]===k)||[0,k])[1];const TODAY=D.today;const fmtD=d=>{const p=d.split('-');return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+p[1]-1]+' '+(+p[2])};
+${TIMING_JS}
 function parseMsg(l){const x={answers:[],form:'',ad:'',adset:'',plat:'',offer:'',rest:[]};(l.message||'').split('\\n').forEach(line=>{line=line.trim();if(!line)return;
     if(/^(form name|ad name|adset name|platform|offer):/i.test(line)){line.split(' \u00b7 ').forEach(seg=>{const m=/^(form name|ad name|adset name|platform|offer):\\s*(.*)$/i.exec(seg.trim());if(m){const k=m[1].toLowerCase();if(k==='form name')x.form=m[2];else if(k==='ad name')x.ad=m[2];else if(k==='adset name')x.adset=m[2];else if(k==='offer')x.offer=m[2];else x.plat=m[2]}});return}
     const q=line.indexOf('?');if(q>3&&q<140){x.answers.push([line.slice(0,q+1),line.slice(q+1).trim()]);return}
@@ -1774,7 +1783,7 @@ const kv=(k,v)=>v?'<div class="kvr"><span>'+$(k)+'</span><b>'+$(v)+'</b></div>':
 function infoHtml(l,veh){const p=parseMsg(l),meta=l.utm_medium==='paid_social',web=!meta&&(l.page||'').replace(/^https?:\\/\\/[^/]+/,'');
   const ad=meta?(p.ad||l.utm_term):'',kw=meta?'':l.utm_term;
   const src='<div class="src"><div class="srch"><span class="spill'+(l.ad?' ad':'')+'">'+$(l.src||'Direct')+'</span>'+(meta?'<span class="sm">Instant Form</span>':'')+'</div>'+
-    kv('Offer',p.offer)+kv('Campaign',l.utm_campaign)+kv(meta?'Ad':'Keyword',meta?ad:kw)+kv('Ad set',p.adset)+kv('Form',p.form)+kv('Landed on',web)+'</div>';
+    kv('Offer',p.offer)+kv('Wants to book',timingMsg(l.message))+kv('Campaign',l.utm_campaign)+kv(meta?'Ad':'Keyword',meta?ad:kw)+kv('Ad set',p.adset)+kv('Form',p.form)+kv('Landed on',web)+'</div>';
   const ans=p.answers.length?'<div class="fans">'+p.answers.map(a=>'<div class="fanr"><span>'+$(a[0])+'</span><b>'+$(a[1]||'-')+'</b></div>').join('')+'</div>':'';
   const rest=p.rest.length?'<p class="msg">&ldquo;'+$(p.rest.join(' '))+'&rdquo;</p>':'';
   if(!D.own)return '<div class="sum2"><div><label>Service</label><b>'+$(l.service||'-')+'</b>'+(l.also_interested?'<small>also: '+$(l.also_interested)+'</small>':'')+'</div><div><label>Vehicle</label><b>'+$(veh||'-')+'</b></div></div>'+ans+rest;
@@ -2182,10 +2191,11 @@ function timeline(j){const items=j.messages.map(m=>({k:'m',at:m.at,m:m})).concat
     else if(it.k==='stage')h+='<div class="ev stage">'+$(it.e.text)+' <small>'+hm(it.at)+'</small></div>';
     else if(it.k==='note')h+='<div class="nt"><small>Note &middot; '+(it.e.by?$(it.e.by)+' &middot; ':'')+hm(it.at)+'</small>'+$(it.e.text)+'</div>'});
   return h||'<div class="empty">No messages yet. Say hello.</div>'}
+${TIMING_JS}
 function drawInfo(j){const l=j.lead,car=[l.year,l.make,l.model].filter(Boolean).join(' '),kv=(k,v)=>v?'<span>'+k+'</span><b>'+v+'</b>':'';
   const ap=l.appt_at?new Date(l.appt_at.replace(' ','T')).toLocaleString('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
   info.innerHTML='<button type="button" class="icl" id="icl" aria-label="Close lead info"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Back to messages</button><div class="ic0"><span class="av">'+$(ini(l))+'</span><div><b>'+$(nm(l))+'</b><span>'+$(l.phone||'')+'</span></div></div>'
-   +'<div class="sec"><h4>Details</h4><div class="kv">'+kv('Stage','<span class="pill2">'+$(l.stage_label)+'</span>')+kv('Phone',l.phone?'<a href="tel:'+$(l.phone)+'">'+$(l.phone)+'</a>':'')+kv('Email',l.email?'<a href="mailto:'+$(l.email)+'">'+$(l.email)+'</a>':'')+kv('Service',$(l.service||''))+kv('Vehicle',$(car))+kv('Value',l.value?'$'+Number(l.value).toLocaleString('en-US'):'')+kv('Appointment',$(ap))+kv('Follow up',$((l.follow_up||'')+(l.follow_up_date?' '+l.follow_up_date:'')))+kv('Source',$(l.utm_medium==='paid_social'?'Facebook / Meta ads':(l.utm_campaign||'')))+kv('Came in',$(day(l.created_at)))+'</div></div>'
+   +'<div class="sec"><h4>Details</h4><div class="kv">'+kv('Stage','<span class="pill2">'+$(l.stage_label)+'</span>')+kv('Phone',l.phone?'<a href="tel:'+$(l.phone)+'">'+$(l.phone)+'</a>':'')+kv('Email',l.email?'<a href="mailto:'+$(l.email)+'">'+$(l.email)+'</a>':'')+kv('Service',$(l.service||''))+kv('Vehicle',$(car))+kv('Value',l.value?'$'+Number(l.value).toLocaleString('en-US'):'')+kv('Wants to book',$(timingMsg(l.message)))+kv('Appointment',$(ap))+kv('Follow up',$((l.follow_up||'')+(l.follow_up_date?' '+l.follow_up_date:'')))+kv('Source',$(l.utm_medium==='paid_social'?'Facebook / Meta ads':(l.utm_campaign||'')))+kv('Came in',$(day(l.created_at)))+'</div></div>'
    +'<div class="sec"><h4>Tags</h4><div class="tg" id="tg">'+l.tags.map(t=>'<span>'+$(t)+'<button type="button" data-rt="'+$(t)+'" aria-label="Remove">&times;</button></span>').join('')+'<input id="tin" placeholder="+ add tag" maxlength="24"></div></div>'
    +'<div class="sec"><h4>Notes</h4>'+(l.notes?'<div class="sm" style="max-height:180px;overflow-y:auto">'+String(l.notes).split('\\n').filter(Boolean).reverse().map(n=>'<div style="padding:4px 0;border-bottom:1px solid #141a20">'+$(n)+'</div>').join('')+'</div>':'<div class="note">No notes yet.</div>')+'<textarea id="nin" rows="2" placeholder="Add a note" style="width:100%;background:#0b1015;border:1px solid #1d252e;color:#fff;border-radius:10px;padding:8px 10px;font:inherit;font-size:13.5px;resize:vertical"></textarea><button type="button" class="ib" id="nadd">Add note</button></div>'
    +(j.notes&&j.notes.length?'<div class="sec"><h4>Call notes</h4>'+j.notes.map(n=>'<div class="sm"><small>'+$(n.at)+'</small>'+$(n.summary)+'</div>').join('')+'</div>':'')
@@ -4276,7 +4286,7 @@ function drawBrief(l){const b=el('brief');if(!l){b.innerHTML='';return}
   let open='',ask='',offer='';{const bl=briefLines(l);if(bl){open=bl.open;ask=bl.ask;offer=bl.offer}else if(gsvc(l)){const S=secs(fillT(ST[gsvc(l)],l)),off=S.find(x=>/price|offer|quote/i.test(x.h));open=S[0]&&S[0].l[0];ask=S[1]&&S[1].l[0];offer=off&&off.l[0]}}
   const hist=(l.texts||[]).map(t=>(t.direction==='in'?'They texted: ':'You texted: ')+t.body).concat((l.history||[]).slice(0,3).map(h=>h.reason));
   b.innerHTML='<div class="tabs" id="btabs"><button type="button" data-b="brief" class="'+(bt==='brief'?'on':'')+'">Brief</button><button type="button" data-b="info" class="'+(bt==='info'?'on':'')+'">Lead info</button></div><div id="bbody" class="bbody"'+(bt==='brief'?'':' hidden')+'><div class="bh"><span class="av">'+$(initials(l.name))+'</span><div style="min-width:0;flex:1"><h2>'+$(l.name||pretty(l.phone))+'</h2><div class="ph">'+$(pretty(l.phone))+'</div></div>'+(l.cb?'<span class="pill warn">Callback due</span>':'')+(l.fresh?'<span class="pill ok">New lead</span>':'')+'</div>'
-   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div><div class="fromln" id="fromchip" hidden></div>'
+   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(timingMsg(l.message)?'<span class="chip hot">Wants: '+$(timingMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div><div class="fromln" id="fromchip" hidden></div>'
    +(l.rank&&l.rank.detail&&l.rank.detail.length?'<div class="whyn"><h4>Why this lead is next</h4><ul>'+l.rank.detail.map(x=>'<li>'+$(x)+'</li>').join('')+'</ul></div>':'')+'<div class="bgrid"><div class="bc"><h4>What they asked for</h4><p class="big">'+$(l.service||'Quote request')+'</p>'+(car?'<p>'+$(car)+'</p>':'')+lines.map(x=>'<p class="mut">'+$(x)+'</p>').join('')+(hist.length?'<h4>History</h4>'+hist.map(x=>'<p class="mut">'+$(x)+'</p>').join(''):'')+'</div>'
    +'<div class="bc">'+(ask?'<h4>Ask first</h4><p class="big">'+$(ask)+'</p>':'')+(offer?'<h4>The offer</h4><p>'+$(offer)+'</p>':'')+'</div></div></div><div id="infoc" class="inf"'+(bt==='info'?'':' hidden')+'></div>'
    +'<div class="bact"><button class="btn skip" id="sk2" type="button">Skip</button><button class="btn g bcall" id="cb2" type="button">Call '+$(fn)+'</button></div>';
@@ -4333,7 +4343,7 @@ function drawLead(){const l=Q[ix];const box=el('lead');
   el('cwho').innerHTML='<span class="av">'+$(initials(l.name))+'</span><span style="min-width:0"><b>'+$(l.name||pretty(l.phone))+'</b><span class="ph2">'+$(pretty(l.phone))+'</span><br><span class="stt" id="st2">'+$(el('st').textContent)+'</span></span>';
   const lines=String(l.message||'').split('\\n').map(x=>x.trim()).filter(x=>x&&!/^(form name|ad name|adset name|platform|offer):/i.test(x)).slice(0,6);
   box.innerHTML='<div class="bar"><h2 style="flex:1">'+$(l.name||pretty(l.phone))+'</h2>'+(l.cb?'<span class="pill warn">Callback due</span>':'')+(l.fresh?'<span class="pill ok">New lead</span>':'')+'</div><div class="ph">'+$(pretty(l.phone))+'</div>'
-   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div>'
+   +'<div class="chips">'+(l.service?'<span class="chip hot">'+$(l.service)+'</span>':'')+(offerMsg(l.message)?'<span class="chip hot">'+$(offerMsg(l.message))+'</span>':'')+(timingMsg(l.message)?'<span class="chip hot">Wants: '+$(timingMsg(l.message))+'</span>':'')+(car?'<span class="chip">'+$(car)+'</span>':'')+(l.value?'<span class="chip">$'+Math.round(l.value)+'</span>':'')+'<span class="chip">came in '+ago(l.created_at)+'</span>'+(l.tries24?'<span class="chip">'+l.tries24+' call'+(l.tries24===1?'':'s')+' today</span>':'')+(l.utm_medium==='paid_social'?'<span class="chip">Facebook</span>':'')+'</div>'
    +(lines.length?'<div class="kv">'+lines.map(x=>'<span>'+$(x)+'</span>').join('')+'</div>':'')
    +((l.texts&&l.texts.length)||(l.history&&l.history.length)?'<div class="hist">'+(l.texts||[]).map(t=>'<span>'+(t.direction==='in'?'They texted: ':'You texted: ')+$(t.body)+'</span>').join('')+(l.history||[]).slice(0,3).map(h=>'<span>'+$(h.reason)+'</span>').join('')+'</div>':'')
    +'<div class="bar"><a class="btn sm" href="/admin/pipeline#id='+l.id+'" style="text-decoration:none;display:inline-flex;align-items:center">Open lead / book</a></div>';
@@ -4364,6 +4374,7 @@ async function initDev(){if(window.IS_MOBILE){setSt('Phone mode','ok');document.
 let inbound=false,inCall=null;
 function liveStart(){state='live';t0=Date.now();sid=(call.parameters&&call.parameters.CallSid)||'';setSt('Connected','ok');gi=0;gPlay=null;gHot='';FACTS={goals:[]};COV={};SAID={};LH={};LH={};BR={};lastSaid=null;priceAt=0;depAsked=false;sigAt=0;gOpenPh='';drawScript();drawQ();coachStart(sid);clearInterval(tmr);tmr=setInterval(tick,500);drawCtl()}
 // a lead calls the CRM number: the dialer rings here (the page must be open); Answer takes the call with the same script and coach
+${TIMING_JS}
 const offerMsg=m=>{const r=/(?:^|\u00b7\\s*)offer:\\s*([^\u00b7\\n]+)/i.exec(String(m||''));return r?r[1].trim():''};
 let fromReq=0;function loadFrom(l){const c=el('fromchip');if(!c||!l||!l.id||l.practice)return;const n=++fromReq;fetch('/admin/dialer/from?id='+l.id).then(r=>r.json()).then(d=>{if(n!==fromReq||!d||!d.success||!d.multi)return;c.textContent='';c.appendChild(document.createTextNode('Calling from '));const bb=document.createElement('b');bb.textContent=d.label;c.appendChild(bb);c.appendChild(document.createTextNode(' \u00b7 '+d.why));c.title=d.cap?(d.used+' of '+d.cap+' dials used today on this number'):'';c.hidden=false}).catch(()=>{})}
 function hideIncoming(){el('inb').hidden=true;inCall=null}
@@ -5839,7 +5850,8 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 @media(max-width:760px){.lm{width:calc(100% - 16px);height:min(var(--vvh,100dvh) - 20px,calc(100dvh - 20px))}body.kb .lm{inset:auto;top:calc(var(--vvt,0px) + 10px);left:8px;right:8px;margin:0!important}.lmh{padding:14px 16px 10px}.lmh h3{font-size:16px}.lmh p{display:none}.lmb{flex-direction:column}.lmn{width:auto;flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #1b2128;padding:8px;-webkit-overflow-scrolling:touch}.lmn button{white-space:nowrap;flex:none}.lmg{grid-template-columns:1fr}.lmc{padding:14px 16px}.lmf{padding:10px 14px}}
 `;
 const LEADM_HTML = `<dialog class="lm" id="lmdlg"><div class="lmh"><div><h3 id="lmt">Lead</h3><p>Add and edit lead details, follow-ups, notes and appointments.</p></div><button type="button" class="lmx" id="lmx" aria-label="Close">&times;</button></div><div class="lmb"><nav class="lmn" id="lmn"></nav><div class="lmc" id="lmc"></div></div><div class="lmf"><div class="lmfl"><span id="lmfoot"></span><span id="lmm"></span></div><div class="lma"><button type="button" class="lmdel" id="lmdel">Delete</button><button type="button" id="lmcn">Cancel</button><button type="button" class="lmup" id="lmup">Update</button></div></div></dialog>`;
-const LEADM_JS = `const LM_STAGES=${JSON.stringify(STAGES)};
+const LEADM_JS = `${TIMING_JS}
+const LM_STAGES=${JSON.stringify(STAGES)};
 const LM={id:null,d:null,tab:'ov',edit:{},changed:false,delArm:0};
 const lmE=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LMTABS=[['ov','Lead details'],['ap','Book or update appointment'],['tk','Tasks'],['nt','Notes'],['pay','Payments'],['as','Associated objects']];
@@ -5861,6 +5873,7 @@ function lmOv(d,L){const st=lmGet('stage',L.stage);
   +'<h4>Vehicle</h4><div class="lmg">'+lmIn('year','Year',L.year)+lmIn('make','Make',L.make)+lmIn('model','Model',L.model)+'<div></div></div>'
   +'<h4>Opportunity details</h4><div class="lmg"><div><label>Stage</label><select data-f="stage">'+LM_STAGES.map(s=>'<option value="'+s[0]+'"'+(s[0]===st?' selected':'')+'>'+lmE(s[1])+'</option>').join('')+'</select></div><div><label>Status</label><input value="'+lmStatus(st)+'" disabled></div>'+lmIn('value','Value ($)',L.value||'', 'number')+'<div><label>Came in</label><input value="'+lmE(lmFmt(L.created_at))+'" disabled></div></div>'
   +'<label class="lmchk"><input type="checkbox" data-f="no_auto"'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?' checked':'')+'> Pause automatic texts for this lead</label><p class="lmmut" style="margin:4px 0 0">'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?'No automatic follow-up, reminder or review texts will go to this lead.':'Automatic texts also stop on their own when the lead replies, books, or moves forward in the pipeline.')+'</p>'
+  +(timingMsg(L.message)?'<h4>Wants to book</h4><div class="lmcard"><b>'+lmE(timingMsg(L.message))+'</b></div>':'')
   +(L.message?'<h4>What they wrote</h4><div class="lmcard lmpre">'+lmE(L.message)+'</div>':'')}
 function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet('appt',L.appt_at||'');
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
