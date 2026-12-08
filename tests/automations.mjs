@@ -106,7 +106,7 @@ await tick();
 eq("a lead who replied gets no automatic text", run([`SELECT COUNT(*) FROM automation_runs WHERE lead_id=507`])[0][0][0], 0);
 // who the follow-up sequence never texts: paused by hand, has an appointment, or has moved forward in the pipeline (even if it later slid back)
 const mk = (id, extra = "", stage = "new") => `INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent${extra ? "," + extra[0] : ""}) VALUES (${id},'quote','Skip ${id}','30555006${id}','Ceramic Coating','${stage}',600,datetime('now'),1${extra ? "," + extra[1] : ""})`;
-run([mk(509, ["no_auto", "1"]), mk(510, ["appt_at", "'2026-12-20T10:00'"]), mk(511, null, "aged"), `INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (511,'new','booked','Moved','bronson')`, mk(512), mk(513)]);
+run([mk(509, ["no_auto", "1"]), mk(510, ["appt_at", "'2026-12-20T10:00'"]), mk(511, null, "aged"), `INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (511,'new','booked','Moved','bronson')`, mk(512), mk(513), mk(514), `INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (514,'new','quoted','Moved','bronson')`]);
 const apiLead = async body => (await fetch(`http://localhost:${PORT}/admin/lead`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) })).json();
 const paused = await apiLead({ id: 513, no_auto: true });
 const info513 = await (await fetch(`http://localhost:${PORT}/admin/dialer/lead?id=513`, { headers: { cookie } })).json();
@@ -118,5 +118,7 @@ eq("a normal lead in the same run is texted", runsOf(512), 2);
 await apiLead({ id: 513, no_auto: false });
 await tick();
 eq("resuming a paused lead lets the sequence start", runsOf(513), 2);
+await tick();
+eq("a quoted lead (no deposit or appointment) is still texted", runsOf(514), 2);
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);
