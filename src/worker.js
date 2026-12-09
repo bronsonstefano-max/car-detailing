@@ -33,6 +33,8 @@ const MAX = { default: 300, message: 4000 };
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+const UPSELLS = [["interior", "Interior Ceramic Coating"], ["wheels", "Wheel Ceramic Coating"], ["glass", "Glass Coating"], ["ppf", "PPF"], ["wraps", "Wraps"], ["other", "Others"]];
+const UPSELL_KEYS = UPSELLS.map(u => u[0]);
 const STAGES = [["new", "New lead"], ["nocontact", "Not contacted"], ["contacted", "Contacted"], ["quoted", "Quote sent"], ["aged", "7 day +"], ["interested", "Interested (call back)"], ["deposit", "Deposit pending (follow up)"], ["booked", "Deposit collected"], ["working", "In shop"], ["done", "Service completed"], ["lost", "NO"]];
 const STAGE_KEYS = STAGES.map(x => x[0]);
 const isNewish = st => st === "new" || st === "nocontact"; // still needs its first real conversation
@@ -210,6 +212,7 @@ async function ensureTableRun(db) {
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN from_num TEXT").run().catch(() => {});
   for (const col of ["batch INTEGER", "gap_min INTEGER", "last_batch_at TEXT"]) await db.prepare("ALTER TABLE campaigns ADD COLUMN " + col).run().catch(() => {}); // blast drip: texts per batch, minutes between batches
   await db.prepare("ALTER TABLE leads ADD COLUMN lost_reason TEXT").run().catch(() => {});
+  await db.prepare("ALTER TABLE leads ADD COLUMN upsells TEXT NOT NULL DEFAULT ''").run().catch(() => {}); // comma list of UPSELLS keys ticked on the lead (what was added on top of the original job)
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN tw_status TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN talk INTEGER").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN src TEXT").run().catch(() => {});
@@ -3914,7 +3917,7 @@ async function dialerQueue(env, url) {
 async function dialerLead(env, id) {
   await ensureTable(env.DB);
   if (!Number.isInteger(id)) return json({ success: false }, 400);
-  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered FROM leads WHERE id = ?").bind(id).first();
+  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered, upsells FROM leads WHERE id = ?").bind(id).first();
   if (!lead) return json({ success: false }, 404);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const [dials, recs, cnotes, trs, msgs, log] = await Promise.all([
@@ -5891,7 +5894,7 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 .lmc input,.lmc select,.lmc textarea{width:100%;background:#10151b;border:1px solid #232b34;color:#fff;border-radius:8px;padding:10px 12px;font:inherit;font-size:14px;min-height:42px;color-scheme:dark;box-sizing:border-box}.lmc input:disabled{color:#8a939e}.lmc textarea{min-height:90px}
 .lmcard{background:#10151b;border:1px solid #1b2128;border-radius:10px;padding:11px 14px;margin-bottom:8px;font-size:14px}.lmmut{color:#7c838d;font-size:12.5px}.lmpre{white-space:pre-wrap;overflow-wrap:anywhere}
 .lmempty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 10px;color:#8a939e;text-align:center}.lmempty b{color:#e8eaed}.lmcard audio{width:100%;margin-top:8px}
-.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
+.lmc .lmcan{background:#151a21;border:1px solid #4a2a2a;color:#ff8a8a;margin-left:8px}.lmc .lmup2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 16px}.lmc .lmup2 .lmchk{margin-top:10px}.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
 .lmf{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid #1b2128;flex-wrap:wrap}.lmfl{display:flex;flex-direction:column;gap:2px;font-size:12px;color:#7c838d}
 .lma{display:flex;gap:8px}.lma button{border:1px solid #2a323b;background:#151a21;color:#e8eaed;border-radius:8px;padding:9px 20px;font:inherit;font-weight:700;cursor:pointer}.lma .lmup{background:#32cd32;border-color:#32cd32;color:#04120a}.lma .lmdel{color:#ff8a8a;border-color:#4a2a2a}
 @media(max-width:760px){.lm{width:calc(100% - 16px);height:min(var(--vvh,100dvh) - 20px,calc(100dvh - 20px))}body.kb .lm{inset:auto;top:calc(var(--vvt,0px) + 10px);left:8px;right:8px;margin:0!important}.lmh{padding:14px 16px 10px}.lmh h3{font-size:16px}.lmh p{display:none}.lmb{flex-direction:column}.lmn{width:auto;flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #1b2128;padding:8px;-webkit-overflow-scrolling:touch}.lmn button{white-space:nowrap;flex:none}.lmg{grid-template-columns:1fr}.lmc{padding:14px 16px}.lmf{padding:10px 14px}}
@@ -5899,6 +5902,8 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 const LEADM_HTML = `<dialog class="lm" id="lmdlg"><div class="lmh"><div><h3 id="lmt">Lead</h3><p>Add and edit lead details, follow-ups, notes and appointments.</p></div><button type="button" class="lmx" id="lmx" aria-label="Close">&times;</button></div><div class="lmb"><nav class="lmn" id="lmn"></nav><div class="lmc" id="lmc"></div></div><div class="lmf"><div class="lmfl"><span id="lmfoot"></span><span id="lmm"></span></div><div class="lma"><button type="button" class="lmdel" id="lmdel">Delete</button><button type="button" id="lmcn">Cancel</button><button type="button" class="lmup" id="lmup">Update</button></div></div></dialog>`;
 const LEADM_JS = `${TIMING_JS}
 const LM_STAGES=${JSON.stringify(STAGES)};
+const LM_UPS=${JSON.stringify(UPSELLS)};
+const lmUps=L=>String(LM.edit.upsells!==undefined?LM.edit.upsells:(L.upsells||'')).split(',').filter(Boolean);
 const LM={id:null,d:null,tab:'ov',edit:{},changed:false,delArm:0};
 const lmE=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LMTABS=[['ov','Lead details'],['ap','Book or update appointment'],['tk','Tasks'],['nt','Notes'],['pay','Payments'],['as','Associated objects']];
@@ -5920,12 +5925,13 @@ function lmOv(d,L){const st=lmGet('stage',L.stage);
   +'<h4>Vehicle</h4><div class="lmg">'+lmIn('year','Year',L.year)+lmIn('make','Make',L.make)+lmIn('model','Model',L.model)+'<div></div></div>'
   +'<h4>Opportunity details</h4><div class="lmg"><div><label>Stage</label><select data-f="stage">'+LM_STAGES.map(s=>'<option value="'+s[0]+'"'+(s[0]===st?' selected':'')+'>'+lmE(s[1])+'</option>').join('')+'</select></div><div><label>Status</label><input value="'+lmStatus(st)+'" disabled></div>'+lmIn('value','Value ($)',L.value||'', 'number')+'<div><label>Came in</label><input value="'+lmE(lmFmt(L.created_at))+'" disabled></div></div>'
   +'<label class="lmchk"><input type="checkbox" data-f="no_auto"'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?' checked':'')+'> Pause automatic texts for this lead</label><p class="lmmut" style="margin:4px 0 0">'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?'No automatic follow-up, reminder or review texts will go to this lead.':'Automatic texts also stop on their own when the lead replies, books, or moves forward in the pipeline.')+'</p>'
+  +'<h4>Upsell</h4><div class="lmup2">'+LM_UPS.map(u=>'<label class="lmchk"><input type="checkbox" data-u="'+u[0]+'"'+(lmUps(L).indexOf(u[0])>=0?' checked':'')+'> '+lmE(u[1])+'</label>').join('')+'</div><p class="lmmut" style="margin:4px 0 0">Tick what was added on top of the original job. Press Update to save.</p>'
   +(timingMsg(L.message)?'<h4>Wants to book</h4><div class="lmcard"><b>'+lmE(timingMsg(L.message))+'</b></div>':'')
   +(L.message?'<h4>What they wrote</h4><div class="lmcard lmpre">'+lmE(L.message)+'</div>':'')}
 function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet('appt',L.appt_at||'');
   return (has?'<div class="lmcard"><b>'+lmE(lmAppt(L.appt_at))+'</b><div class="lmmut">'+lmE(L.service||'')+(L.value?' · $'+L.value:'')+'</div></div>':'<div class="lmempty"><b>No appointments</b><span>This lead has nothing booked yet.</span></div>')
   +'<h4>'+(has?'Reschedule':'New appointment')+'</h4><div class="lmg"><div><label>Date and time</label><input data-f="appt" type="datetime-local" value="'+lmE(at)+'"></div><div><label>Price ($)</label><input data-f="price" type="number" value="'+lmE(pr)+'"></div></div>'
-  +'<div style="margin-top:12px"><button type="button" class="lmgo" id="lmbook">'+(has?'Save new time':'Book it')+'</button></div><p class="lmmut" style="margin-top:8px">Booking moves the lead to Deposit collected, sets the reminder text and adds the job to the calendar.</p>'}
+  +'<div style="margin-top:12px"><button type="button" class="lmgo" id="lmbook">'+(has?'Save new time':'Book it')+'</button>'+(has?' <button type="button" class="lmgo lmcan" id="lmcancel">Cancel appointment</button>':'')+'</div><p class="lmmut" style="margin-top:8px">Booking moves the lead to Deposit collected, sets the reminder text and adds the job to the calendar. Cancelling clears the appointment and the reminder, and moves the lead to NO.</p>'}
 function lmTk(d,L){const fd=lmGet('follow_date',L.follow_up_date||''),tk=lmGet('task',L.follow_up||'');
   return '<h4>Follow-up</h4><div class="lmcard"><b>'+lmE(L.follow_up||(L.follow_up_date?'Follow up':'No follow-up set'))+'</b><div class="lmmut">'+(L.follow_up_date?'Due '+lmE(L.follow_up_date):'Pick a day so this lead is not forgotten.')+'</div></div>'
   +'<div class="lmg" style="margin-top:12px"><div style="grid-column:1/-1"><label>What to do</label><input data-f="task" type="text" maxlength="120" placeholder="Call back about the quote" value="'+lmE(tk)+'"></div><div><label>Follow up on</label><input data-f="follow_date" type="date" value="'+lmE(fd)+'"></div><div><label>Quick set</label><div class="lmq"><button type="button" data-q="1">Tomorrow</button><button type="button" data-q="2">In 2 days</button><button type="button" data-q="7">Next week</button><button type="button" data-q="0">Clear</button></div></div></div><p class="lmmut" style="margin-top:8px">Press Update to save. Call results you pick after a call also set the next follow-up for you.</p>'}
@@ -5943,9 +5949,10 @@ function lmAs(d,L){const mm=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
 async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));return j}catch(_){return {}}}
 // every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
 function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=el.type==='checkbox'?(el.checked?'1':'0'):String(el.value==null?'':el.value);
-  const cur=k==='no_auto'?(L.no_auto?'1':'0'):k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v;else delete LM.edit[k]})}
+  const cur=k==='no_auto'?(L.no_auto?'1':'0'):k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v;else delete LM.edit[k]});
+  const ub=document.querySelectorAll('#lmc [data-u]');if(ub.length){const v=Array.from(ub).filter(x=>x.checked).map(x=>x.dataset.u).join(',');if(v!==String(L.upsells||''))LM.edit.upsells=v;else delete LM.edit.upsells}}
 async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');if(e.upsells!==undefined)b.upsells=String(e.upsells).split(',').filter(Boolean);
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
   const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
   if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
@@ -5960,6 +5967,8 @@ document.addEventListener('click',async e=>{const dl=document.getElementById('lm
   if(t.id==='lmup'){if(LM.d)lmSave();return}
   if(t.dataset.q!==undefined&&t.closest('.lmq')){const n=+t.dataset.q;let v='';if(n>0){const x=new Date();x.setDate(x.getDate()+n);v=x.toLocaleDateString('en-CA')}LM.edit.follow_date=v;lmDraw();return}
   if(t.id==='lmnadd'){const ta=document.getElementById('lmnote'),v=ta.value.trim();if(!v)return;const j=await lmPost('/admin/dialer/note',{id:LM.id,text:v});if(j.success===false){lmMsg('Could not save the note.',true);return}LM.changed=true;await lmLoad();lmMsg('Note added.');return}
+  if(t.id==='lmcancel'){if(!LM.canArm||Date.now()-LM.canArm>4000){LM.canArm=Date.now();t.textContent='Click again to cancel it';setTimeout(()=>{if(t.isConnected)t.textContent='Cancel appointment'},4200);return}
+    LM.canArm=0;lmMsg('Cancelling...');const j=await lmPost('/admin/appt',{id:LM.id,cancel:true});if(!j.success){lmMsg(j.message||'Could not cancel. Try again.',true);return}LM.changed=true;LM.edit={};LM.tab='ov';await lmLoad();lmMsg('Appointment cancelled. The lead moved to NO.');return}
   if(t.id==='lmbook'){const L=LM.d.lead,at=lmGet('appt',L.appt_at||''),pr=parseInt(lmGet('price',L.value||'')||'0',10)||0;if(!at||pr<=0){lmMsg('Pick the day and time and enter the price.',true);return}
     lmMsg('Booking...');const j=await lmPost('/admin/book',{id:LM.id,label:'Booked from lead details',name:L.name||'',phone:L.phone||'',email:L.email||'',service:L.service||'',year:L.year||'',make:L.make||'',model:L.model||'',value:pr,appt:at});
     if(!j.success){lmMsg(j.message||'Could not book. Try again.',true);return}LM.changed=true;LM.edit={};await lmLoad();lmMsg('Booked.');return}
@@ -7416,6 +7425,17 @@ async function adminRouteCore(p, request, env, a0) {
     const label = clean(b.label, 120) || "Texted: Scheduled";
     const abs = when(sqlUtc(new Date())).abs;
     const done = (stage, reason) => json({ success: true, stage, followup: "", follow_up_date: cur.follow_up_date || "", log: [{ from_stage: cur.stage, to_stage: stage, reason, at: abs }] });
+    if (b.cancel === true) { // cancel the appointment: clears the date and reminder and, like the "Cancelled" next step on a booked lead, moves the lead to NO
+      const was = (await env.DB.prepare("SELECT appt_at FROM leads WHERE id = ?").bind(b.id).first() || {}).appt_at || "";
+      if (!was) return json({ success: false, message: "This lead has no appointment to cancel." }, 400);
+      const reason = `Appointment cancelled (was ${fmtAppt(was)})`;
+      await env.DB.batch([
+        env.DB.prepare("UPDATE leads SET appt_at = NULL, appt_remind_at = NULL, appt_reminded = 1, stage = 'lost', lost_reason = 'Appointment cancelled', follow_up = '', follow_up_date = '', stage_changed_at = datetime('now') WHERE id = ?").bind(b.id),
+        env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (?,?,?,?,?)").bind(b.id, cur.stage, "lost", reason, user),
+      ]);
+      await env.DB.prepare("DELETE FROM automation_runs WHERE lead_id = ? AND automation_id IN (SELECT id FROM automations WHERE kind = 'appointment')").bind(b.id).run().catch(() => {});
+      return done("lost", reason);
+    }
     if (b.sent === "reminder") {
       await env.DB.batch([env.DB.prepare("UPDATE leads SET appt_reminded = 1, contacted = 1 WHERE id = ?").bind(b.id), env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) VALUES (?,?,?,?,?)").bind(b.id, cur.stage, cur.stage, label, user)]);
       return done(cur.stage, label);
@@ -7455,6 +7475,15 @@ async function adminRouteCore(p, request, env, a0) {
     const sets = ["stage = ?", "contacted = ?", "follow_up = ?", "follow_up_date = ?"], vals = [stage, stage === "new" ? 0 : 1, follow, date];
     if (p === "/admin/lead" && typeof b.no_auto === "boolean") { sets.push("no_auto = ?"); vals.push(b.no_auto ? 1 : 0); logs.push([stage, stage, b.no_auto ? "Automatic texts paused for this lead" : "Automatic texts resumed for this lead"]); }
     if (moved) sets.push("stage_changed_at = datetime('now')");
+    if (p === "/admin/lead" && Array.isArray(b.upsells)) {
+      const keep = UPSELL_KEYS.filter(k => b.upsells.includes(k)).join(","); // fixed order, only known options
+      const was = (await env.DB.prepare("SELECT upsells FROM leads WHERE id = ?").bind(b.id).first() || {}).upsells || "";
+      if (keep !== was) {
+        sets.push("upsells = ?"); vals.push(keep);
+        const nm = k => (UPSELLS.find(u => u[0] === k) || [k, k])[1];
+        logs.push([stage, stage, keep ? "Upsell: " + keep.split(",").map(nm).join(", ") : "Upsell cleared"]);
+      }
+    }
     if (p === "/admin/lead") {
       if (Number.isFinite(b.value)) { sets.push("value = ?"); vals.push(Math.max(0, Math.min(10000000, Math.floor(b.value)))); }
       if (typeof b.notes === "string") { sets.push("notes = ?"); vals.push(b.notes.slice(0, 4000)); }
