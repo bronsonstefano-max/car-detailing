@@ -1803,8 +1803,9 @@ const colOf=l=>{if(!OPEN.includes(l.stage))return l.stage;const a=ageDays(l);ret
 const COLS=DAYC.map(d=>[d[0],d[1],true]).concat(S.filter(x=>!OPEN.includes(x[0])).map(x=>[x[0],x[1],false]));
 function draw(){
   let open=0,won=0,booked=0;
-  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done')booked+=(l.value||0);if(l.stage==='done')won+=(l.value||0)});
-  let upN=0,upT=0;L.forEach(l=>{if(l.stage==='booked'||l.stage==='working'||l.stage==='done'){let t=0;try{t=Object.values(JSON.parse(l.upsell_amts||'{}')||{}).reduce((x,v)=>x+(Number(v)||0),0)}catch(e){}if(t>0){upN++;upT+=t}}});
+  const upOf=l=>{try{return Object.values(JSON.parse(l.upsell_amts||'{}')||{}).reduce((x,v)=>x+(Number(v)||0),0)}catch(e){return 0}};
+  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done')booked+=(l.value||0)+upOf(l);if(l.stage==='done')won+=(l.value||0)+upOf(l)});
+  let upN=0,upT=0;L.forEach(l=>{if(l.stage==='booked'||l.stage==='working'||l.stage==='done'){const t=upOf(l);if(t>0){upN++;upT+=t}}});
   const pipe=L.filter(l=>OPEN.concat(['interested','deposit']).includes(l.stage)).reduce((a,l)=>a+(l.value||0),0);
   document.getElementById('sum').innerHTML='<div class="stat g"><b>'+open+'</b><span>new to contact</span></div><div class="stat"><b>'+money(pipe)+'</b><span>$ in pipeline</span></div><div class="stat"><b>'+money(booked)+'</b><span>booked + done</span></div><div class="stat"><b>'+money(won)+'</b><span>completed</span></div><div class="stat" title="'+upN+' upsold booked job'+(upN===1?'':'s')+', '+money(upT)+' total"><b>'+(money(upN?Math.round(upT/upN):0)||'$0')+'</b><span>avg upsell</span></div><div class="stat"><b>'+(money(upT)||'$0')+'</b><span>total upsell</span></div>';
   const tabs=document.getElementById('tabs'),inCol=k=>L.filter(l=>colOf(l)===k);
