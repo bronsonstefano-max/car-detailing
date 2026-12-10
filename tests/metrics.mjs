@@ -207,6 +207,8 @@ const upRep = await get("/admin/upsells/data?days=30");
 eq("the upsell report loads with its sections", [upRep.success, !!upRep.cur, Array.isArray(upRep.types), Array.isArray(upRep.campaigns), Array.isArray(upRep.notes)], [true, true, true, true, true]);
 const upPage = await (await fetch(B + "/admin/upsells", { headers: { cookie } })).text();
 eq("the upsell report page is part of the Reports tabs", [upPage.includes("<title>Upsells"), upPage.includes('href="/admin/upsells"')], [true, true]);
+const dashC = await get("/admin/dashboard/data?from=2026-01-01&to=2026-01-31"), dashP = await get("/admin/dashboard/data?days=7");
+eq("the dashboard takes a custom date range (and the presets still work)", [dashC.success, dashC.custom, dashC.start, dashC.end, dashC.days, dashP.custom, dashP.days], [true, true, "2026-01-01", "2026-01-31", 31, false, 7]);
 // phones: the browser phone and in-browser dialing stay off, the pages know they are on a phone
 eq("pages carry the phone check, and the browser phone skips phones", [leadsHtml.includes("window.IS_MOBILE"), pg1.includes("window.IS_MOBILE||") || pg1.includes("window.self!==window.top||window.IS_MOBILE")], [true, true]);
 // a crash shows a plain page with a reference and is recorded for the owner
