@@ -2974,16 +2974,20 @@ async function scorecard(env, days) {
 }
 
 // ---- Dashboard (owner only): the page the CRM opens to
-async function dashData(env, days) {
+async function dashData(env, days, from, to) {
   await ensureTable(env.DB);
-  days = [1, 7, 30, 90].includes(days) ? days : 30;
-  const today = todayStr(), start = days === 1 ? today : addDays(today, -(days - 1)), startUtc = etStartUtc(start), minS = contactMinSecs(env);
+  const okd = x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || "")), today = todayStr();
+  // a custom range ("Select dates") runs from one day to another; otherwise Today, 7, 30 or 90 days ending today
+  const custom = okd(from) && okd(to) && from <= to;
+  if (custom && Math.round((Date.parse(to) - Date.parse(from)) / 864e5) > 400) from = addDays(to, -399);
+  days = custom ? Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1 : ([1, 7, 30, 90].includes(days) ? days : 30);
+  const start = custom ? from : (days === 1 ? today : addDays(today, -(days - 1))), end = custom ? to : today, startUtc = etStartUtc(start), endUtc = etStartUtc(addDays(end, 1)), minS = contactMinSecs(env);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const base = "l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo'";
   const sr = await speedRows(env).catch(() => []);
   const [all, logs, notCalled, due, waiting, appts, dialsToday] = await Promise.all([
     q(`SELECT l.id, l.stage, l.value, l.created_at FROM leads l WHERE ${base} ORDER BY l.id DESC LIMIT 6000`),
-    q(`SELECT s.lead_id, s.to_stage FROM stage_log s JOIN leads l ON l.id = s.lead_id WHERE l.created_at >= ? AND ${base} AND s.to_stage IN ('interested','quoted','deposit','booked','working','done')`, startUtc),
+    q(`SELECT s.lead_id, s.to_stage FROM stage_log s JOIN leads l ON l.id = s.lead_id WHERE l.created_at >= ? AND l.created_at < ? AND ${base} AND s.to_stage IN ('interested','quoted','deposit','booked','working','done')`, startUtc, endUtc),
     q(`SELECT l.id, l.name, l.service, l.created_at FROM leads l WHERE ${base} AND l.stage IN ('new','nocontact') AND l.created_at >= datetime('now','-7 days') AND NOT EXISTS (SELECT 1 FROM dial_calls d WHERE d.lead_id = l.id) ORDER BY l.created_at ASC LIMIT 8`),
     q(`SELECT l.id, l.name, l.service, l.follow_up_date, l.follow_up FROM leads l WHERE ${base} AND COALESCE(l.follow_up_date,'') != '' AND l.follow_up_date <= ? AND l.stage NOT IN ('lost','done') ORDER BY l.follow_up_date ASC LIMIT 8`, today),
     q(`SELECT l.id, l.name, m.at FROM messages m JOIN leads l ON l.id = m.lead_id WHERE m.id = (SELECT MAX(id) FROM messages WHERE lead_id = l.id) AND m.direction = 'in' ORDER BY m.at ASC LIMIT 8`),
@@ -2992,7 +2996,7 @@ async function dashData(env, days) {
   ]);
   const OPEN = ["new", "nocontact", "contacted", "quoted", "aged", "interested", "deposit"], WON = ["booked", "working", "done"];
   const ms = s => Date.parse(String(s).replace(" ", "T") + "Z"), age = l => Math.floor((Date.now() - ms(l.created_at)) / 864e5);
-  const inR = all.filter(l => l.created_at >= startUtc);
+  const inR = all.filter(l => l.created_at >= startUtc && l.created_at < endUtc);
   const ever = { interested: new Set(), deposit: new Set(), booked: new Set(), working: new Set(), done: new Set() };
   const rank = { interested: 0, quoted: 0, deposit: 1, booked: 2, working: 3, done: 4 };
   // one definition of "called" and "reached" for every report: the same per-lead facts the Speed page uses (a picked result beats guessing from call length)
@@ -3012,7 +3016,7 @@ async function dashData(env, days) {
   const labels = Object.fromEntries(BK.map(b => [b[0], b[1]]).concat([["interested", "Interested (call back)"], ["deposit", "Deposit pending"], ["booked", "Deposit collected"], ["working", "In shop"], ["done", "Service completed"], ["lost", "NO"]]));
   const order = ["d1", "d3", "d7", "d30", "interested", "deposit", "booked", "working", "done", "lost"];
   const nums = await numberHealth(env).catch(() => []);
-  return { success: true, days, start, today, n, status, value, funnel, won: status.won, conv: n ? Math.round(1000 * status.won / n) / 10 : 0,
+  return { success: true, days, start, end, custom, today, n, status, value, funnel, won: status.won, conv: n ? Math.round(1000 * status.won / n) / 10 : 0,
     dist: order.filter(k => dist[k]).map(k => ({ k, label: labels[k], n: dist[k].n, v: dist[k].v })),
     notCalled: notCalled.map(l => ({ id: l.id, name: l.name, service: l.service, mins: Math.round((Date.now() - ms(l.created_at)) / 60000) })),
     due: due.map(l => ({ id: l.id, name: l.name, what: l.follow_up || "Follow up", date: l.follow_up_date })),
@@ -3029,7 +3033,7 @@ async function dashboardPage(env, user) {
 header{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;justify-content:space-between;padding:16px 22px;border-bottom:1px solid #1b1f25}
 h1{font-size:19px;margin:0}h1 b{color:#32cd32}.navtabs{display:flex;gap:6px;flex-wrap:wrap}.navtabs a{color:#aab0b9;text-decoration:none;padding:8px 14px;border-radius:999px;border:1px solid #232932}
 ${RPT_CSS}
-main{max-width:1300px}.dh{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.dh h2{margin:0;font-size:22px;text-transform:none;letter-spacing:-.3px;color:#fff}
+main{max-width:1300px}.dpw{position:relative;display:inline-block}.dpb{display:inline-flex;align-items:center;gap:8px}.dpb svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2}.dpb.on svg{stroke:#04120a}.dpm{position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:min(320px,calc(100vw - 32px));background:#0d1116;border:1px solid #232932;border-radius:14px;padding:12px;box-shadow:0 18px 50px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:10px}.dpm[hidden]{display:none}.dpq{display:grid;grid-template-columns:1fr 1fr;gap:6px}.dpq button{font-size:13px;min-height:38px}.dpd{display:grid;grid-template-columns:1fr 1fr;gap:8px}.dpd label{font-size:12px;color:#8a939e;display:flex;flex-direction:column;gap:4px}.dpd input{background:#10141a;border:1px solid #232932;color:#fff;border-radius:10px;padding:9px 10px;font:inherit;font-size:16px;min-height:42px}.dpa{background:#32cd32!important;border-color:#32cd32!important;color:#04120a!important;font-weight:700}.dh{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.dh h2{margin:0;font-size:22px;text-transform:none;letter-spacing:-.3px;color:#fff}
 .g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}.g6{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
 .sm{background:#0d1116;border:1px solid #1d2229;border-radius:14px;padding:14px 16px;text-decoration:none;color:inherit;display:block}.sm small{display:block;color:#8a939e;font-size:12.5px}.sm b{display:block;font-size:28px;line-height:1.15;margin-top:4px;letter-spacing:-.4px}.sm span{font-size:12px;color:#7c838d}.sm.hot b{color:#ff9a6b}.sm:hover{border-color:#2b3641}
 .dn{display:flex;align-items:center;gap:20px;flex-wrap:wrap;justify-content:center}.lg{display:flex;flex-direction:column;gap:8px;font-size:13.5px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}.lg span{color:#8a939e;margin-left:6px}
@@ -3043,7 +3047,7 @@ ${BNAV_CSS}
 <header><h1>Divine Detailers <b>dashboard</b></h1>${nav("dashboard", tc, true)}</header>
 ${bnav("dashboard", tc, true)}
 <main>
-<div class="dh"><h2 id="hi">Dashboard</h2><div class="rb"><button data-d="1">Today</button><button data-d="7">7 days</button><button data-d="30" class="on">30 days</button><button data-d="90">90 days</button></div></div>
+<div class="dh"><h2 id="hi">Dashboard</h2><div class="rb"><button data-d="1">Today</button><button data-d="7">7 days</button><button data-d="30" class="on">30 days</button><button data-d="90">90 days</button><span class="dpw"><button type="button" class="dpb" id="dpb" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span id="dpt">Select dates</span><span aria-hidden="true">&#9662;</span></button><div class="dpm" id="dpm" hidden><div class="dpq" id="dpq"></div><div class="dpd"><label>From<input type="date" id="dpf"></label><label>To<input type="date" id="dpt2"></label></div><button type="button" class="dpa" id="dpapply">Apply</button></div></span></div></div>
 <div class="g6" id="kpi"></div>
 <div class="g3"><div class="card"><h3>Opportunity status</h3><div class="dn" id="st"></div></div><div class="card"><h3>Opportunity value</h3><div class="kp" id="vl"></div></div><div class="card"><h3>Conversion rate</h3><div class="dn" id="cv"></div></div></div>
 <div class="g2"><div class="card"><h3>Funnel</h3><div class="fn" id="fn"></div></div><div class="card"><h3>Where leads are now</h3><div class="dn" id="ds"></div></div></div>
@@ -3078,9 +3082,21 @@ function draw(d){const h=new Date().getHours();document.getElementById('hi').tex
   document.getElementById('at').innerHTML=li(d.notCalled,l=>'<a href="/admin/dialer?lead='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>not called &middot; '+mn(l.mins)+'</span></a>')+li(d.due,l=>'<a href="/admin/dialer?lead='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>'+$(l.what)+' &middot; due '+l.date+'</span></a>')+li(d.waiting,l=>'<a href="/admin/messages#id='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>text waiting &middot; '+mn(l.mins)+'</span></a>')||'<div class="empty good">Nothing needs attention right now.</div>';
   document.getElementById('ap').innerHTML=d.appts.length?d.appts.map(a=>'<a href="/admin/pipeline#id='+a.id+'"><b>'+$(a.name||'Lead')+' <small style="color:#8a939e;font-weight:400">'+$(a.service||'')+'</small></b><span>'+sd(a.at)+'</span></a>').join(''):'<div class="empty">No appointments booked ahead.</div>';
   document.getElementById('nh').innerHTML=d.numbers.length?d.numbers.map(n=>'<div class="nb2"><span class="pl '+n.status+'">'+n.status+'</span><div><b>'+$(n.label)+'</b><div class="note">'+$(n.reason)+'</div></div></div>').join('')+'<p class="note"><a href="/admin/numbers" style="color:#8ec0ff">Open number health</a></p>':'<div class="empty">No numbers recorded yet.</div>';
-  document.getElementById('nt').textContent='Range: '+d.start+' to '+d.today+'. Won means Deposit collected, In shop or Service completed. Value is the job value set on each lead.'}
-async function load(){const d=+(document.querySelector('.rb .on')||{dataset:{d:30}}).dataset.d;const j=await (await fetch('/admin/dashboard/data?days='+d)).json();if(j.success)draw(j)}
-document.querySelectorAll('.rb button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.rb button').forEach(x=>x.classList.toggle('on',x===b));load()});
+  document.getElementById('nt').textContent='Range: '+d.start+' to '+(d.end||d.today)+'. Won means Deposit collected, In shop or Service completed. Value is the job value set on each lead.'}
+let RNG=null;
+async function load(){let u;if(RNG)u='from='+RNG.from+'&to='+RNG.to;else u='days='+(+(document.querySelector('.rb button[data-d].on')||{dataset:{d:30}}).dataset.d);const j=await (await fetch('/admin/dashboard/data?'+u)).json();if(j.success)draw(j)}
+const dpBtn=document.getElementById('dpb'),dpMenu=document.getElementById('dpm'),dpF=document.getElementById('dpf'),dpT=document.getElementById('dpt2');
+const eIso=d=>d.toLocaleDateString('en-CA',{timeZone:'America/New_York'}),eAdd=(s,n)=>eIso(new Date(Date.parse(s+'T12:00:00Z')+n*864e5));
+const eFmt=s=>new Date(s+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+function dpQuick(){const t=eIso(new Date()),dow=(new Date(t+'T12:00:00Z').getUTCDay()+6)%7,wk=eAdd(t,-dow),mo=t.slice(0,8)+'01',pm=eAdd(mo,-1);return [['Yesterday',eAdd(t,-1),eAdd(t,-1)],['Last 14 days',eAdd(t,-13),t],['This week',wk,t],['Last week',eAdd(wk,-7),eAdd(wk,-1)],['This month',mo,t],['Last month',pm.slice(0,8)+'01',pm]]}
+document.getElementById('dpq').innerHTML=dpQuick().map((q,i)=>'<button type="button" data-q="'+i+'">'+q[0]+'</button>').join('');
+function dpOpen(o){dpMenu.hidden=!o;dpBtn.setAttribute('aria-expanded',o?'true':'false');if(o){const t=eIso(new Date());dpF.value=RNG?RNG.from:eAdd(t,-6);dpT.value=RNG?RNG.to:t;dpF.max=dpT.max=t}}
+function dpApply(f,t){if(!f||!t)return;if(f>t){const x=f;f=t;t=x}RNG={from:f,to:t};document.querySelectorAll('.rb button[data-d]').forEach(x=>x.classList.remove('on'));dpBtn.classList.add('on');document.getElementById('dpt').textContent=f===t?eFmt(f):eFmt(f)+' - '+eFmt(t);dpOpen(false);load()}
+dpBtn.onclick=e=>{e.stopPropagation();dpOpen(dpMenu.hidden)};
+document.getElementById('dpapply').onclick=()=>dpApply(dpF.value,dpT.value);
+document.getElementById('dpq').onclick=e=>{const b=e.target.closest('[data-q]');if(!b)return;const q=dpQuick()[+b.dataset.q];dpApply(q[1],q[2])};
+document.addEventListener('click',e=>{if(!dpMenu.hidden&&!e.target.closest('.dpw'))dpOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape')dpOpen(false)});
+document.querySelectorAll('.rb button[data-d]').forEach(b=>b.onclick=()=>{RNG=null;dpBtn.classList.remove('on');document.getElementById('dpt').textContent='Select dates';document.querySelectorAll('.rb button[data-d]').forEach(x=>x.classList.toggle('on',x===b));load()});
 load();setInterval(()=>{if(!document.hidden)load()},60000);
 </script></body></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" } });
 }
@@ -7179,7 +7195,7 @@ function filterNav(res, perms) {
 async function ownerViews(p, request, env) {
   const u = new URL(request.url), days = Number(u.searchParams.get("days"));
   if (p === "/admin/dashboard") return dashboardPage(env, OWNER);
-  if (p === "/admin/dashboard/data") return json(await dashData(env, days));
+  if (p === "/admin/dashboard/data") return json(await dashData(env, days, u.searchParams.get("from"), u.searchParams.get("to")));
   if (p === "/admin/calendar") return calendarPage(env, OWNER);
   if (p === "/admin/calendar/urable") return json({ success: true, ...(await urableCalendar(env)) });
   if (p === "/admin/insights") return insightsPage(env, OWNER);
@@ -7360,7 +7376,7 @@ async function adminRouteCore(p, request, env, a0) {
   if (p.startsWith("/admin/send/")) { const sid = Number(p.slice(12)); return Number.isInteger(sid) && sid > 0 ? sendPage(env, sid, new URL(request.url).searchParams.get("n"), a) : new Response("Not found", { status: 404 }); }
   if (p.startsWith("/admin/go/")) { const gid = Number(p.slice(10)); return Number.isInteger(gid) && gid > 0 ? goPage(env, gid, a) : new Response("Not found", { status: 404 }); }
   if (p === "/admin/dashboard") return a === OWNER ? dashboardPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
-  if (p === "/admin/dashboard/data" && request.method === "GET") return a === OWNER ? json(await dashData(env, Number(new URL(request.url).searchParams.get("days")))) : json({ success: false }, 403);
+  if (p === "/admin/dashboard/data" && request.method === "GET") return a === OWNER ? json(await dashData(env, Number(new URL(request.url).searchParams.get("days")), new URL(request.url).searchParams.get("from"), new URL(request.url).searchParams.get("to"))) : json({ success: false }, 403);
   if (p === "/admin/users" && request.method === "GET") return a === OWNER ? usersPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
   if (p === "/admin/users" && request.method === "POST") return a === OWNER ? usersApi(env, request) : json({ success: false }, 403);
   if (p === "/admin/numbers") return a === OWNER ? numbersPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
