@@ -1705,7 +1705,7 @@ document.addEventListener('change',async e=>{const s=e.target.closest('select.st
 
 async function pipelinePage(env, user = "") {
   await ensureTable(env.DB);
-  const [tc, { results }] = await Promise.all([todayCount(env), env.DB.prepare("SELECT id,created_at,type,name,email,phone,service,also_interested,make,year,model,message,page,referrer,gclid,gbraid,wbraid,utm_medium,utm_source,utm_campaign,utm_term,stage,value,notes,appt_at,stage_changed_at,follow_up,follow_up_date,duration,recording,answered,tags,starred,(SELECT COUNT(*) FROM dial_calls d WHERE d.lead_id = leads.id) AS calls,(SELECT COUNT(*) FROM messages m WHERE m.lead_id = leads.id) AS texts,((SELECT COUNT(*) FROM messages m WHERE m.lead_id = leads.id AND m.direction = 'in' AND m.is_read = 0) + COALESCE(unread_flag, 0)) AS unread,(SELECT COUNT(*) FROM stage_log s WHERE s.lead_id = leads.id AND s.reason LIKE 'Note:%') AS nlog FROM leads WHERE type != 'newsletter' ORDER BY created_at DESC, id DESC LIMIT 1000").all()]);
+  const [tc, { results }] = await Promise.all([todayCount(env), env.DB.prepare("SELECT id,created_at,type,name,email,phone,service,also_interested,make,year,model,message,page,referrer,gclid,gbraid,wbraid,utm_medium,utm_source,utm_campaign,utm_term,stage,value,upsell_amts,notes,appt_at,stage_changed_at,follow_up,follow_up_date,duration,recording,answered,tags,starred,(SELECT COUNT(*) FROM dial_calls d WHERE d.lead_id = leads.id) AS calls,(SELECT COUNT(*) FROM messages m WHERE m.lead_id = leads.id) AS texts,((SELECT COUNT(*) FROM messages m WHERE m.lead_id = leads.id AND m.direction = 'in' AND m.is_read = 0) + COALESCE(unread_flag, 0)) AS unread,(SELECT COUNT(*) FROM stage_log s WHERE s.lead_id = leads.id AND s.reason LIKE 'Note:%') AS nlog FROM leads WHERE type != 'newsletter' ORDER BY created_at DESC, id DESC LIMIT 1000").all()]);
   // each lead's history is loaded when the lead is opened (it was more than half of this page); the click ids are only used to work out the source here
   const ownP = user === OWNER;
   const data = results.map(l0 => { const l = ownP ? l0 : noAds(l0), t = when(l.created_at), sc = sourceOf(l); const { gclid, gbraid, wbraid, referrer, ...rest } = l; return { ...rest, followup: l.follow_up || "", dur: mmss(l.duration), ago: t.ago, abs: t.abs, src: ownP ? sc.label : "", ad: ownP && sc.ad, detail: ownP ? sc.detail : "" }; });
@@ -1802,10 +1802,10 @@ const ageDays=l=>{const t=Date.parse(String(l.created_at||'').replace(' ','T')+'
 const colOf=l=>{if(!OPEN.includes(l.stage))return l.stage;const a=ageDays(l);return (DAYC.find(d=>a>=d[2]&&a<=d[3])||DAYC[0])[0]};
 const COLS=DAYC.map(d=>[d[0],d[1],true]).concat(S.filter(x=>!OPEN.includes(x[0])).map(x=>[x[0],x[1],false]));
 function draw(){
-  let open=0,won=0,booked=0;
-  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done')booked+=(l.value||0);if(l.stage==='done')won+=(l.value||0)});
+  let open=0,won=0,booked=0,upTot=0,upN=0;
+  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done'){booked+=(l.value||0);let u=0;try{u=Object.values(JSON.parse(l.upsell_amts||'{}')||{}).reduce((a,v)=>a+(Number(v)||0),0)}catch(e){}if(u>0){upTot+=u;upN++}}if(l.stage==='done')won+=(l.value||0)});
   const pipe=L.filter(l=>OPEN.concat(['interested','deposit']).includes(l.stage)).reduce((a,l)=>a+(l.value||0),0);
-  document.getElementById('sum').innerHTML='<div class="stat g"><b>'+open+'</b><span>new to contact</span></div><div class="stat"><b>'+money(pipe)+'</b><span>$ in pipeline</span></div><div class="stat"><b>'+money(booked)+'</b><span>booked + done</span></div><div class="stat"><b>'+money(won)+'</b><span>completed</span></div>';
+  document.getElementById('sum').innerHTML='<div class="stat g"><b>'+open+'</b><span>new to contact</span></div><div class="stat"><b>'+money(pipe)+'</b><span>$ in pipeline</span></div><div class="stat"><b>'+money(booked)+'</b><span>booked + done</span></div><div class="stat"><b>'+money(won)+'</b><span>completed</span></div><div class="stat"><b>'+(upN?money(Math.round(upTot/upN)):'-')+'</b><span>avg upsell</span></div><div class="stat"><b>'+money(upTot)+'</b><span>total upsell</span></div>';
   const tabs=document.getElementById('tabs'),inCol=k=>L.filter(l=>colOf(l)===k);
   if(M.matches){
     if(!COLS.some(c=>c[0]===cur))cur='d1';
