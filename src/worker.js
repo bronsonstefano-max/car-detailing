@@ -2974,6 +2974,8 @@ async function scorecard(env, days) {
 }
 
 // ---- Dashboard (owner only): the page the CRM opens to
+// the extra dollars entered for a lead's upsells (lead window, Upsell), added up
+const upsellTotal = l => { try { return Object.values(JSON.parse(l.upsell_amts || "{}") || {}).reduce((a, v) => a + (Number(v) || 0), 0); } catch (_) { return 0; } };
 async function dashData(env, days, from, to) {
   await ensureTable(env.DB);
   const okd = x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || "")), today = todayStr();
@@ -2986,7 +2988,7 @@ async function dashData(env, days, from, to) {
   const base = "l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo'";
   const sr = await speedRows(env).catch(() => []);
   const [all, logs, notCalled, due, waiting, appts, dialsToday] = await Promise.all([
-    q(`SELECT l.id, l.stage, l.value, l.created_at FROM leads l WHERE ${base} ORDER BY l.id DESC LIMIT 6000`),
+    q(`SELECT l.id, l.stage, l.value, l.upsell_amts, l.created_at FROM leads l WHERE ${base} ORDER BY l.id DESC LIMIT 6000`),
     q(`SELECT s.lead_id, s.to_stage FROM stage_log s JOIN leads l ON l.id = s.lead_id WHERE l.created_at >= ? AND l.created_at < ? AND ${base} AND s.to_stage IN ('interested','quoted','deposit','booked','working','done')`, startUtc, endUtc),
     q(`SELECT l.id, l.name, l.service, l.created_at FROM leads l WHERE ${base} AND l.stage IN ('new','nocontact') AND l.created_at >= datetime('now','-7 days') AND NOT EXISTS (SELECT 1 FROM dial_calls d WHERE d.lead_id = l.id) ORDER BY l.created_at ASC LIMIT 8`),
     q(`SELECT l.id, l.name, l.service, l.follow_up_date, l.follow_up FROM leads l WHERE ${base} AND COALESCE(l.follow_up_date,'') != '' AND l.follow_up_date <= ? AND l.stage NOT IN ('lost','done') ORDER BY l.follow_up_date ASC LIMIT 8`, today),
@@ -2996,6 +2998,8 @@ async function dashData(env, days, from, to) {
   ]);
   const OPEN = ["new", "nocontact", "contacted", "quoted", "aged", "interested", "deposit"], WON = ["booked", "working", "done"];
   const ms = s => Date.parse(String(s).replace(" ", "T") + "Z"), age = l => Math.floor((Date.now() - ms(l.created_at)) / 864e5);
+  // revenue on the dashboard is the job value plus any upsell dollars entered on the lead
+  for (const l of all) l.value = (l.value || 0) + upsellTotal(l);
   const inR = all.filter(l => l.created_at >= startUtc && l.created_at < endUtc);
   const ever = { interested: new Set(), deposit: new Set(), booked: new Set(), working: new Set(), done: new Set() };
   const rank = { interested: 0, quoted: 0, deposit: 1, booked: 2, working: 3, done: 4 };
@@ -3082,7 +3086,7 @@ function draw(d){const h=new Date().getHours();document.getElementById('hi').tex
   document.getElementById('at').innerHTML=li(d.notCalled,l=>'<a href="/admin/dialer?lead='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>not called &middot; '+mn(l.mins)+'</span></a>')+li(d.due,l=>'<a href="/admin/dialer?lead='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>'+$(l.what)+' &middot; due '+l.date+'</span></a>')+li(d.waiting,l=>'<a href="/admin/messages#id='+l.id+'"><b>'+$(l.name||'Lead')+'</b><span>text waiting &middot; '+mn(l.mins)+'</span></a>')||'<div class="empty good">Nothing needs attention right now.</div>';
   document.getElementById('ap').innerHTML=d.appts.length?d.appts.map(a=>'<a href="/admin/pipeline#id='+a.id+'"><b>'+$(a.name||'Lead')+' <small style="color:#8a939e;font-weight:400">'+$(a.service||'')+'</small></b><span>'+sd(a.at)+'</span></a>').join(''):'<div class="empty">No appointments booked ahead.</div>';
   document.getElementById('nh').innerHTML=d.numbers.length?d.numbers.map(n=>'<div class="nb2"><span class="pl '+n.status+'">'+n.status+'</span><div><b>'+$(n.label)+'</b><div class="note">'+$(n.reason)+'</div></div></div>').join('')+'<p class="note"><a href="/admin/numbers" style="color:#8ec0ff">Open number health</a></p>':'<div class="empty">No numbers recorded yet.</div>';
-  document.getElementById('nt').textContent='Range: '+d.start+' to '+(d.end||d.today)+'. Won means Deposit collected, In shop or Service completed. Value is the job value set on each lead.'}
+  document.getElementById('nt').textContent='Range: '+d.start+' to '+(d.end||d.today)+'. Won means Deposit collected, In shop or Service completed. Value is the job value set on each lead plus any upsell dollars.'}
 let RNG=null;
 async function load(){let u;if(RNG)u='from='+RNG.from+'&to='+RNG.to;else u='days='+(+(document.querySelector('.rb button[data-d].on')||{dataset:{d:30}}).dataset.d);const j=await (await fetch('/admin/dashboard/data?'+u)).json();if(j.success)draw(j)}
 const dpBtn=document.getElementById('dpb'),dpMenu=document.getElementById('dpm'),dpF=document.getElementById('dpf'),dpT=document.getElementById('dpt2');
