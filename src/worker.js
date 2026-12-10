@@ -33,7 +33,7 @@ const MAX = { default: 300, message: 4000 };
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const UPSELLS = [["interior", "Interior Ceramic Coating"], ["wheels", "Wheel Ceramic Coating"], ["glass", "Glass Coating"], ["ppf", "PPF"], ["wraps", "Wraps"], ["other", "Others"]];
+const UPSELLS = [["interior", "Interior Ceramic Coating"], ["wheels", "Wheel Ceramic Coating"], ["glass", "Glass Coating"], ["tint", "Window Tint"], ["ppf", "PPF"], ["wraps", "Wraps"], ["other", "Others"]];
 const UPSELL_KEYS = UPSELLS.map(u => u[0]);
 const STAGES = [["new", "New lead"], ["nocontact", "Not contacted"], ["contacted", "Contacted"], ["quoted", "Quote sent"], ["aged", "7 day +"], ["interested", "Interested (call back)"], ["deposit", "Deposit pending (follow up)"], ["booked", "Deposit collected"], ["working", "In shop"], ["done", "Service completed"], ["lost", "NO"]];
 const STAGE_KEYS = STAGES.map(x => x[0]);
@@ -213,6 +213,7 @@ async function ensureTableRun(db) {
   for (const col of ["batch INTEGER", "gap_min INTEGER", "last_batch_at TEXT"]) await db.prepare("ALTER TABLE campaigns ADD COLUMN " + col).run().catch(() => {}); // blast drip: texts per batch, minutes between batches
   await db.prepare("ALTER TABLE leads ADD COLUMN lost_reason TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE leads ADD COLUMN upsells TEXT NOT NULL DEFAULT ''").run().catch(() => {}); // comma list of UPSELLS keys ticked on the lead (what was added on top of the original job)
+  await db.prepare("ALTER TABLE leads ADD COLUMN upsell_amts TEXT NOT NULL DEFAULT ''").run().catch(() => {}); // JSON {upsell key: extra dollars} for the ticked upsells; the sum is the lead's upsell revenue
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN tw_status TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN talk INTEGER").run().catch(() => {});
   await db.prepare("ALTER TABLE dial_calls ADD COLUMN src TEXT").run().catch(() => {});
@@ -2797,13 +2798,16 @@ async function scorecard(env, days) {
   const today = todayStr(), start = addDays(today, -(days - 1)), startUtc = etStartUtc(start);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const rows = await speedRows(env);
-  const [dials, results, bookLogs, spendRows, texts] = await Promise.all([
+  const [dials, results, bookLogs, spendRows, texts, upRows] = await Promise.all([
     q("SELECT lead_id, duration, tw_status, talk FROM dial_calls WHERE started_at >= ?", startUtc),
     q("SELECT lead_id, reason FROM stage_log WHERE reason LIKE 'Call result: %' AND at >= ?", startUtc),
     q("SELECT lead_id, MIN(at) at FROM stage_log WHERE to_stage IN ('booked','working','done') GROUP BY lead_id HAVING MIN(at) >= ?", startUtc),
     q("SELECT month, channel, amount FROM ad_spend2"),
     q("SELECT COUNT(*) n FROM messages WHERE direction = 'out' AND at >= ?", startUtc),
+    q("SELECT id, upsell_amts FROM leads WHERE COALESCE(upsell_amts,'') != ''"),
   ]);
+  // upsell revenue per lead (extra dollars on top of the job, entered in the lead window)
+  const upBy = new Map(); for (const u of upRows) { try { const o = JSON.parse(u.upsell_amts || "{}"); upBy.set(u.id, Object.values(o).reduce((a, v) => a + (Number(v) || 0), 0)); } catch (_) { /* skip */ } }
   const REACH = ["Answered", "Interested", "Callback", "Booked", "Deposit pending", "Quote sent", "Not interested"];
   // ---- activity inside the period
   const withStatus = dials.filter(d => d.tw_status), picked = withStatus.filter(d => d.tw_status === "completed" && d.talk > 0);
@@ -2824,6 +2828,8 @@ async function scorecard(env, days) {
     reached: L.filter(r => r.reached).length, contact_rate: ratio(100 * L.filter(r => r.reached).length, called.length),
     dials_per_lead: ratio(L.reduce((a, r) => a + r.calls, 0), called.length), dials_to_reach: ratio(L.filter(r => r.reached).reduce((a, r) => a + (r.to_reach || 0), 0), L.filter(r => r.reached).length),
     booked: booked.length, booked_rate: ratio(100 * booked.length, L.length), revenue: booked.reduce((a, r) => a + (r.value || 0), 0), avg_job: ratio(booked.reduce((a, r) => a + (r.value || 0), 0), booked.length, 0),
+    upsold: booked.filter(r => upBy.get(r.id) > 0).length, upsell_rev: booked.reduce((a, r) => a + (upBy.get(r.id) || 0), 0),
+    upsell_rate: ratio(100 * booked.filter(r => upBy.get(r.id) > 0).length, booked.length), avg_upsell: ratio(booked.reduce((a, r) => a + (upBy.get(r.id) || 0), 0), booked.filter(r => upBy.get(r.id) > 0).length, 0), avg_upsell_job: ratio(booked.reduce((a, r) => a + (upBy.get(r.id) || 0), 0), booked.length, 0),
     dials_per_booking: ratio(booked.reduce((a, r) => a + r.calls, 0), booked.length), touchpoints_per_booking: ratio(booked.reduce((a, r) => a + r.touches_pre, 0), booked.length),
     days_to_book: ratio(booked.filter(r => r.booked_days != null).reduce((a, r) => a + r.booked_days, 0), booked.filter(r => r.booked_days != null).length),
   };
@@ -3917,7 +3923,7 @@ async function dialerQueue(env, url) {
 async function dialerLead(env, id) {
   await ensureTable(env.DB);
   if (!Number.isInteger(id)) return json({ success: false }, 400);
-  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered, upsells FROM leads WHERE id = ?").bind(id).first();
+  const lead = await env.DB.prepare("SELECT id, type, follow_up, no_auto, created_at, name, email, phone, service, also_interested, year, make, model, message, page, utm_source, utm_medium, utm_campaign, stage, value, notes, appt_at, follow_up_date, call_id, duration, recording, answered, upsells, upsell_amts FROM leads WHERE id = ?").bind(id).first();
   if (!lead) return json({ success: false }, 404);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
   const [dials, recs, cnotes, trs, msgs, log] = await Promise.all([
@@ -5894,7 +5900,7 @@ const LEADM_CSS = `.lm{background:#0d1116;color:#e8eaed;border:1px solid #232b34
 .lmc input,.lmc select,.lmc textarea{width:100%;background:#10151b;border:1px solid #232b34;color:#fff;border-radius:8px;padding:10px 12px;font:inherit;font-size:14px;min-height:42px;color-scheme:dark;box-sizing:border-box}.lmc input:disabled{color:#8a939e}.lmc textarea{min-height:90px}
 .lmcard{background:#10151b;border:1px solid #1b2128;border-radius:10px;padding:11px 14px;margin-bottom:8px;font-size:14px}.lmmut{color:#7c838d;font-size:12.5px}.lmpre{white-space:pre-wrap;overflow-wrap:anywhere}
 .lmempty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 10px;color:#8a939e;text-align:center}.lmempty b{color:#e8eaed}.lmcard audio{width:100%;margin-top:8px}
-.lmc .lmcan{background:#151a21;border:1px solid #4a2a2a;color:#ff8a8a;margin-left:8px}.lmc .lmup2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 16px}.lmc .lmup2 .lmchk{margin-top:10px}.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
+.lmc .lmcan{background:#151a21;border:1px solid #4a2a2a;color:#ff8a8a;margin-left:8px}.lmc .lmupi{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.lmc .lmupa{width:110px;min-height:36px;padding:6px 10px;font-size:16px}.lmc .lmup2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 16px}.lmc .lmup2 .lmchk{margin-top:10px}.lmc .lmchk{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:#e8eaed;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:600}.lmc .lmchk input{width:20px;height:20px;min-height:0;padding:0;accent-color:#32cd32;flex:none}.lmgo{background:#32cd32;border:0;color:#04120a;border-radius:8px;padding:10px 20px;font:inherit;font-weight:700;cursor:pointer}.lmq{display:flex;gap:6px;flex-wrap:wrap}.lmq button{background:#10151b;border:1px solid #232b34;color:#cfd3d9;border-radius:8px;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer}
 .lmf{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid #1b2128;flex-wrap:wrap}.lmfl{display:flex;flex-direction:column;gap:2px;font-size:12px;color:#7c838d}
 .lma{display:flex;gap:8px}.lma button{border:1px solid #2a323b;background:#151a21;color:#e8eaed;border-radius:8px;padding:9px 20px;font:inherit;font-weight:700;cursor:pointer}.lma .lmup{background:#32cd32;border-color:#32cd32;color:#04120a}.lma .lmdel{color:#ff8a8a;border-color:#4a2a2a}
 @media(max-width:760px){.lm{width:calc(100% - 16px);height:min(var(--vvh,100dvh) - 20px,calc(100dvh - 20px))}body.kb .lm{inset:auto;top:calc(var(--vvt,0px) + 10px);left:8px;right:8px;margin:0!important}.lmh{padding:14px 16px 10px}.lmh h3{font-size:16px}.lmh p{display:none}.lmb{flex-direction:column}.lmn{width:auto;flex:none;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #1b2128;padding:8px;-webkit-overflow-scrolling:touch}.lmn button{white-space:nowrap;flex:none}.lmg{grid-template-columns:1fr}.lmc{padding:14px 16px}.lmf{padding:10px 14px}}
@@ -5903,6 +5909,8 @@ const LEADM_HTML = `<dialog class="lm" id="lmdlg"><div class="lmh"><div><h3 id="
 const LEADM_JS = `${TIMING_JS}
 const LM_STAGES=${JSON.stringify(STAGES)};
 const LM_UPS=${JSON.stringify(UPSELLS)};
+const lmAmts=L=>{if(LM.edit.upsell_amts!==undefined)return LM.edit.upsell_amts;try{return JSON.parse(L.upsell_amts||'{}')||{}}catch(e){return {}}};
+document.addEventListener('change',e=>{const c=e.target&&e.target.closest&&e.target.closest('#lmc [data-u]');if(c){const a=document.querySelector('#lmc [data-ua="'+c.dataset.u+'"]');if(a){a.hidden=!c.checked;if(!c.checked)a.value='';else a.focus()}}});
 const lmUps=L=>String(LM.edit.upsells!==undefined?LM.edit.upsells:(L.upsells||'')).split(',').filter(Boolean);
 const LM={id:null,d:null,tab:'ov',edit:{},changed:false,delArm:0};
 const lmE=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -5925,7 +5933,7 @@ function lmOv(d,L){const st=lmGet('stage',L.stage);
   +'<h4>Vehicle</h4><div class="lmg">'+lmIn('year','Year',L.year)+lmIn('make','Make',L.make)+lmIn('model','Model',L.model)+'<div></div></div>'
   +'<h4>Opportunity details</h4><div class="lmg"><div><label>Stage</label><select data-f="stage">'+LM_STAGES.map(s=>'<option value="'+s[0]+'"'+(s[0]===st?' selected':'')+'>'+lmE(s[1])+'</option>').join('')+'</select></div><div><label>Status</label><input value="'+lmStatus(st)+'" disabled></div>'+lmIn('value','Value ($)',L.value||'', 'number')+'<div><label>Came in</label><input value="'+lmE(lmFmt(L.created_at))+'" disabled></div></div>'
   +'<label class="lmchk"><input type="checkbox" data-f="no_auto"'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?' checked':'')+'> Pause automatic texts for this lead</label><p class="lmmut" style="margin:4px 0 0">'+(lmGet('no_auto',L.no_auto?'1':'0')==='1'?'No automatic follow-up, reminder or review texts will go to this lead.':'Automatic texts also stop on their own when the lead replies, books, or moves forward in the pipeline.')+'</p>'
-  +'<h4>Upsell</h4><div class="lmup2">'+LM_UPS.map(u=>'<label class="lmchk"><input type="checkbox" data-u="'+u[0]+'"'+(lmUps(L).indexOf(u[0])>=0?' checked':'')+'> '+lmE(u[1])+'</label>').join('')+'</div><p class="lmmut" style="margin:4px 0 0">Tick what was added on top of the original job. Press Update to save.</p>'
+  +'<h4>Upsell</h4><div class="lmup2">'+LM_UPS.map(u=>{const on=lmUps(L).indexOf(u[0])>=0,am=lmAmts(L)[u[0]]||'';return '<div class="lmupi"><label class="lmchk"><input type="checkbox" data-u="'+u[0]+'"'+(on?' checked':'')+'> '+lmE(u[1])+'</label><input type="number" inputmode="numeric" min="0" step="1" class="lmupa" data-ua="'+u[0]+'" placeholder="Extra $" value="'+lmE(am)+'"'+(on?'':' hidden')+'></div>'}).join('')+'</div><p class="lmmut" style="margin:4px 0 0">Tick what was added on top of the original job. Press Update to save.</p>'
   +(timingMsg(L.message)?'<h4>Wants to book</h4><div class="lmcard"><b>'+lmE(timingMsg(L.message))+'</b></div>':'')
   +(L.message?'<h4>What they wrote</h4><div class="lmcard lmpre">'+lmE(L.message)+'</div>':'')}
 function lmAp(d,L){const has=!!L.appt_at,pr=lmGet('price',L.value||''),at=lmGet('appt',L.appt_at||'');
@@ -5950,9 +5958,9 @@ async function lmPost(url,body){try{const r=await fetch(url,{method:'POST',heade
 // every field on screen is compared with what is saved, so a save never depends on a typing event having fired (a date picked on a phone, a note typed but not "added")
 function lmCollect(){const L=LM.d.lead;document.querySelectorAll('#lmc [data-f]').forEach(el=>{const k=el.dataset.f;if(k==='appt'||k==='price')return;const v=el.type==='checkbox'?(el.checked?'1':'0'):String(el.value==null?'':el.value);
   const cur=k==='no_auto'?(L.no_auto?'1':'0'):k==='follow_date'?String(L.follow_up_date||''):k==='task'?String(L.follow_up||''):k==='value'?String(L.value||''):k==='stage'?String(L.stage||''):String(L[k]==null?'':L[k]);if(v!==cur)LM.edit[k]=v;else delete LM.edit[k]});
-  const ub=document.querySelectorAll('#lmc [data-u]');if(ub.length){const v=Array.from(ub).filter(x=>x.checked).map(x=>x.dataset.u).join(',');if(v!==String(L.upsells||''))LM.edit.upsells=v;else delete LM.edit.upsells}}
+  const ub=document.querySelectorAll('#lmc [data-u]');if(ub.length){const v=Array.from(ub).filter(x=>x.checked).map(x=>x.dataset.u).join(',');if(v!==String(L.upsells||''))LM.edit.upsells=v;else delete LM.edit.upsells;const am={};Array.from(document.querySelectorAll('#lmc [data-ua]')).forEach(x=>{const n=Math.floor(Number(x.value));if(!x.hidden&&n>0)am[x.dataset.ua]=n});let was={};try{was=JSON.parse(L.upsell_amts||'{}')||{}}catch(e){}if(JSON.stringify(am)!==JSON.stringify(was))LM.edit.upsell_amts=am;else delete LM.edit.upsell_amts}}
 async function lmSave(){lmCollect();const L=LM.d.lead,e=LM.edit,b={id:LM.id};['name','email','phone','service','year','make','model'].forEach(k=>{if(e[k]!==undefined)b[k]=String(e[k])});
-  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');if(e.upsells!==undefined)b.upsells=String(e.upsells).split(',').filter(Boolean);
+  if(e.value!==undefined)b.value=Math.max(0,parseInt(e.value||'0',10)||0);if(e.follow_date!==undefined)b.follow_date=e.follow_date;if(e.task!==undefined)b.task=String(e.task);if(e.no_auto!==undefined)b.no_auto=(e.no_auto==='1');if(e.upsells!==undefined)b.upsells=String(e.upsells).split(',').filter(Boolean);if(e.upsell_amts!==undefined)b.upsell_amts=e.upsell_amts;
   if(e.stage!==undefined&&e.stage!==L.stage){if(e.stage==='booked'){lmMsg('To move a lead to Deposit collected, book it on the appointment tab.',true);LM.tab='ap';lmDraw();return}b.stage=e.stage}
   const nt=document.getElementById('lmnote'),txt=nt?nt.value.trim():'';let did=0;
   if(txt){lmMsg('Saving note...');const jn=await lmPost('/admin/dialer/note',{id:LM.id,text:txt});if(jn.success===false){lmMsg('Could not save the note.',true);return}did++;nt.value=''}
@@ -6819,7 +6827,7 @@ async function load(){const j=await (await fetch('/admin/scorecard?days='+days))
   kp(mn(c.speed_median_secs),'Median speed to lead','g')+kp(pc(c.within_5min),'Leads called within 5 min')+kp(pc(c.contact_rate),'Contact rate (leads reached / called)','g')+kp(c.never_called,'Leads never called',c.never_called?'r':'')+
   kp(a.dials,'Calls placed')+kp(pc(a.pickup_rate),'Pick-up rate (Twilio)')+kp(pc(a.conversation_rate),'Conversation rate (per call)')+kp(nm(c.dials_to_reach),'Calls to reach a lead')+
   kp(c.booked+' ('+pc(c.booked_rate)+')','Booked from leads in range','g')+kp(nm(c.dials_per_booking),'Calls per booking (these leads)')+kp(nm(a.dials_per_booking),'Calls per booking (this period)')+kp(nm(c.touchpoints_per_booking),'Touchpoints per booking')+
-  kp(dl(c.avg_job),'Average job')+kp(dl(c.revenue),'Booked revenue')+kp(nm(c.days_to_book),'Days from lead to booking')+
+  kp(dl(c.avg_job),'Average job')+kp(dl(c.revenue),'Booked revenue')+kp(pc(c.upsell_rate),'Booked jobs with an upsell')+kp(dl(c.avg_upsell),'Average upsell (per upsold job)')+kp(dl(c.avg_upsell_job),'Average upsell per booked job')+kp(dl(c.upsell_rev),'Upsell revenue')+kp(nm(c.days_to_book),'Days from lead to booking')+
   kp(dl(m.cost_per_lead),'Cost per paid lead')+kp(dl(m.cost_per_booking),'Cost per booked job (paid)','g')+kp(m.roas==null?'-':m.roas+'x','ROAS');
  document.getElementById('dq').innerHTML=kp(q.dials_unclassified+' ('+pc(q.dials_unclassified_pct)+')','Connected calls with no result picked',q.dials_unclassified?'r':'')+kp(q.dials_without_twilio_report,'Calls with no Twilio report',q.dials_without_twilio_report?'r':'')+kp(q.booked_without_price,'Bookings with no price',q.booked_without_price?'r':'')+kp(q.lost_without_reason,'NO leads with no reason',q.lost_without_reason?'r':'');
  const n=document.getElementById('dqn');n.hidden=false;n.textContent=q.note}
@@ -7485,6 +7493,15 @@ async function adminRouteCore(p, request, env, a0) {
         const nm = k => (UPSELLS.find(u => u[0] === k) || [k, k])[1];
         logs.push([stage, stage, keep ? "Upsell: " + keep.split(",").map(nm).join(", ") : "Upsell cleared"]);
       }
+    }
+    if (p === "/admin/lead" && b.upsell_amts && typeof b.upsell_amts === "object" && !Array.isArray(b.upsell_amts)) {
+      // extra dollars per ticked upsell; the sum is this lead's upsell revenue
+      const cur = await env.DB.prepare("SELECT upsells, upsell_amts FROM leads WHERE id = ?").bind(b.id).first() || {};
+      const ticked = new Set((Array.isArray(b.upsells) ? UPSELL_KEYS.filter(k => b.upsells.includes(k)).join(",") : String(cur.upsells || "")).split(",").filter(Boolean));
+      const amts = {}; let total = 0;
+      for (const k of UPSELL_KEYS) if (ticked.has(k)) { const n = Math.min(Math.floor(Number(b.upsell_amts[k])), 1000000); if (n > 0) { amts[k] = n; total += n; } }
+      const js = total ? JSON.stringify(amts) : "";
+      if (js !== String(cur.upsell_amts || "")) { sets.push("upsell_amts = ?"); vals.push(js); logs.push([stage, stage, total ? "Upsell revenue: $" + total.toLocaleString("en-US") : "Upsell revenue cleared"]); }
     }
     if (p === "/admin/lead") {
       if (Number.isFinite(b.value)) { sets.push("value = ?"); vals.push(Math.max(0, Math.min(10000000, Math.floor(b.value)))); }
