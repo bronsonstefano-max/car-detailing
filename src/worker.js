@@ -1804,20 +1804,20 @@ const colOf=l=>{if(!OPEN.includes(l.stage))return l.stage;const a=ageDays(l);ret
 const COLS=DAYC.map(d=>[d[0],d[1],true]).concat(S.filter(x=>!OPEN.includes(x[0])).map(x=>[x[0],x[1],false]));
 function draw(){
   let open=0,won=0,booked=0,upTot=0,upN=0;
-  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done'){booked+=(l.value||0);let u=0;try{u=Object.values(JSON.parse(l.upsell_amts||'{}')||{}).reduce((a,v)=>a+(Number(v)||0),0)}catch(e){}if(u>0){upTot+=u;upN++}}if(l.stage==='done')won+=(l.value||0)});
-  const pipe=L.filter(l=>OPEN.concat(['interested','deposit']).includes(l.stage)).reduce((a,l)=>a+(l.value||0),0);
+  L.forEach(l=>{if(l.stage==='new'||l.stage==='nocontact')open++;if(l.stage==='booked'||l.stage==='working'||l.stage==='done'){{const u=upSum(l);booked+=(l.value||0)+u;if(u>0){upTot+=u;upN++}}}if(l.stage==='done')won+=(l.value||0)+upSum(l)});
+  const pipe=L.filter(l=>OPEN.concat(['interested','deposit']).includes(l.stage)).reduce((a,l)=>a+(l.value||0)+upSum(l),0);
   document.getElementById('sum').innerHTML='<div class="stat g"><b>'+open+'</b><span>new to contact</span></div><div class="stat"><b>'+money(pipe)+'</b><span>$ in pipeline</span></div><div class="stat"><b>'+money(booked)+'</b><span>booked + done</span></div><div class="stat"><b>'+money(won)+'</b><span>completed</span></div><div class="stat"><b>'+(upN?money(Math.round(upTot/upN)):'-')+'</b><span>avg upsell</span></div><div class="stat"><b>'+money(upTot)+'</b><span>total upsell</span></div>';
   const tabs=document.getElementById('tabs'),inCol=k=>L.filter(l=>colOf(l)===k);
   if(M.matches){
     if(!COLS.some(c=>c[0]===cur))cur='d1';
     tabs.innerHTML=COLS.map(([k,n])=>'<button class="tab'+(k===cur?' on':'')+'" data-tab="'+k+'">'+n+' <i>'+inCol(k).length+'</i></button>').join('');
-    const ls=inCol(cur),tot=ls.reduce((a,l)=>a+(l.value||0),0),name=(COLS.find(x=>x[0]===cur)||[0,''])[1];
+    const ls=inCol(cur),tot=ls.reduce((a,l)=>a+(l.value||0)+upSum(l),0),name=(COLS.find(x=>x[0]===cur)||[0,''])[1];
     board.innerHTML='<section class="col" data-stage="'+cur+'"><h2>'+name+' <small>'+ls.length+(tot?' &middot; '+money(tot):'')+'</small></h2><div class="cards">'+(ls.slice(0,lim(cur)).map(l=>cardHtml(l,true)).join('')||'<div class="empty">Nothing in '+$(name)+' right now</div>')+moreBtn(cur,ls.length)+'</div></section>';
     const on=tabs.querySelector('.tab.on');if(on&&on.scrollIntoView)on.scrollIntoView({inline:'center',block:'nearest'});
     return;
   }
   tabs.innerHTML='';
-  board.innerHTML=COLS.map(([k,n,auto])=>{const ls=inCol(k),tot=ls.reduce((a,l)=>a+(l.value||0),0);
+  board.innerHTML=COLS.map(([k,n,auto])=>{const ls=inCol(k),tot=ls.reduce((a,l)=>a+(l.value||0)+upSum(l),0);
     return '<section class="col s-'+k+(auto?' auto':'')+'" data-stage="'+k+'"'+(auto?' title="Fills automatically by how long ago the lead came in"':'')+'><h2>'+n+' <small>'+ls.length+(tot?' &middot; '+money(tot):'')+'</small></h2><div class="cards">'+
     (ls.slice(0,lim(k)).map(l=>cardHtml(l,false)).join('')||'<div class="empty">'+(auto?'No leads this age':'Drop leads here')+'</div>')+moreBtn(k,ls.length)+'</div></section>';}).join('');
 }
