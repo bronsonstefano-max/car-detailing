@@ -194,6 +194,15 @@ const tkId = (mq.find(l => String(l.phone) === "3055500695") || {}).id;
 const tkSave = await post("/admin/lead", { id: tkId, task: "Call back about the quote", follow_date: "2026-12-20" });
 const tkLead = (await get("/admin/dialer/lead?id=" + tkId)).lead || {};
 eq("a task's text and day are saved on the lead", [tkSave.success, tkLead.follow_up, tkLead.follow_up_date], [true, "Call back about the quote", "2026-12-20"]);
+// upsells: Window Tint is on the list, and each ticked upsell can carry extra revenue
+const up1 = await post("/admin/lead", { id: tkId, upsells: ["tint", "glass"], upsell_amts: { tint: 300, glass: 150, ppf: 999 } });
+const upLead = (await get("/admin/dialer/lead?id=" + tkId)).lead || {};
+eq("an upsell list with extra dollars is saved (an unticked upsell's dollars are dropped)", [up1.success, upLead.upsells, JSON.parse(upLead.upsell_amts || "{}")], [true, "glass,tint", { glass: 150, tint: 300 }]);
+const up2 = await post("/admin/lead", { id: tkId, upsells: ["tint"], upsell_amts: { tint: 300 } });
+const upLead2 = (await get("/admin/dialer/lead?id=" + tkId)).lead || {};
+eq("unticking an upsell removes its dollars", [up2.success, upLead2.upsells, JSON.parse(upLead2.upsell_amts || "{}")], [true, "tint", { tint: 300 }]);
+const scUpsellCard = await get("/admin/scorecard?days=30");
+eq("the scorecard reports upsell numbers", [scUpsellCard.success, "upsell_rev" in scUpsellCard.cohort, "avg_upsell" in scUpsellCard.cohort, "upsell_rate" in scUpsellCard.cohort], [true, true, true, true]);
 // phones: the browser phone and in-browser dialing stay off, the pages know they are on a phone
 eq("pages carry the phone check, and the browser phone skips phones", [leadsHtml.includes("window.IS_MOBILE"), pg1.includes("window.IS_MOBILE||") || pg1.includes("window.self!==window.top||window.IS_MOBILE")], [true, true]);
 // a crash shows a plain page with a reference and is recorded for the owner
