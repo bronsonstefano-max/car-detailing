@@ -203,6 +203,10 @@ const upLead2 = (await get("/admin/dialer/lead?id=" + tkId)).lead || {};
 eq("unticking an upsell removes its dollars", [up2.success, upLead2.upsells, JSON.parse(upLead2.upsell_amts || "{}")], [true, "tint", { tint: 300 }]);
 const scUpsellCard = await get("/admin/scorecard?days=30");
 eq("the scorecard reports upsell numbers", [scUpsellCard.success, "upsell_rev" in scUpsellCard.cohort, "avg_upsell" in scUpsellCard.cohort, "upsell_rate" in scUpsellCard.cohort], [true, true, true, true]);
+const upRep = await get("/admin/upsells/data?days=30");
+eq("the upsell report loads with its sections", [upRep.success, !!upRep.cur, Array.isArray(upRep.types), Array.isArray(upRep.campaigns), Array.isArray(upRep.notes)], [true, true, true, true, true]);
+const upPage = await (await fetch(B + "/admin/upsells", { headers: { cookie } })).text();
+eq("the upsell report page is part of the Reports tabs", [upPage.includes("<title>Upsells"), upPage.includes('href="/admin/upsells"')], [true, true]);
 // phones: the browser phone and in-browser dialing stay off, the pages know they are on a phone
 eq("pages carry the phone check, and the browser phone skips phones", [leadsHtml.includes("window.IS_MOBILE"), pg1.includes("window.IS_MOBILE||") || pg1.includes("window.self!==window.top||window.IS_MOBILE")], [true, true]);
 // a crash shows a plain page with a reference and is recorded for the owner

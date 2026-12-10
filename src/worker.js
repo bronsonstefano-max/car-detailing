@@ -1421,11 +1421,11 @@ var y0=null;document.addEventListener('touchstart',function(e){y0=null;if(window
 document.addEventListener('touchmove',function(e){if(y0==null)return;if(e.touches[0].clientY-y0>120&&window.scrollY<=0){y0=null;go()}},{passive:true});
 document.addEventListener('touchend',function(){y0=null},{passive:true});})();</script>`;
 function nav(on, n = 0, owner = false) {
-  const ins = ["insights", "speed", "rate", "playbook", "msgstats", "dials", "meta", "numbers"].includes(on), t = (href, key, label, extra = "") => `<a href="${href}" class="${on === key ? "on" : ""}">${label}${extra}</a>`;
+  const ins = ["insights", "speed", "rate", "playbook", "msgstats", "dials", "meta", "numbers", "upsells"].includes(on), t = (href, key, label, extra = "") => `<a href="${href}" class="${on === key ? "on" : ""}">${label}${extra}</a>`;
   return `<nav class="navtabs">${t("/admin/dashboard", "dashboard", "Dashboard")}${t("/admin/today", "today", "Today", badge(n))}${t("/admin", "leads", "Leads")}${t("/admin/pipeline", "pipeline", "Pipeline")}${t("/admin/messages", "messages", "Messages", '<i class="nb unr" hidden></i>')}${t("/admin/dialer", "dialer", "Dial")}${t("/admin/calendar", "calendar", "Calendar")}${t("/admin/automations", "automations", "Automations")}<a href="/admin/insights" class="${ins ? "on" : ""}">Reports</a><a href="/admin/users" class="so ${on === "users" ? "on" : ""}">Logins</a><a href="/logout" class="so">Sign out</a></nav><script>if(window.top!==window.self){document.documentElement.classList.add("emb");document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest('a[href^="/admin/dialer"]');if(a){e.preventDefault();parent.postMessage({ddgo:a.getAttribute("href")},location.origin)}},true)}</script>${PUSH_NAV}`;
 }
 // one Insights section: overview, speed to lead and contact rate share this tab bar
-const insightTabs = on => `<div class="itabs">${[["insights", "/admin/insights", "Overview"], ["meta", "/admin/meta", "Meta Ads"], ["dials", "/admin/dials", "Dials"], ["numbers", "/admin/numbers", "Number health"], ["speed", "/admin/speed", "Speed to lead"], ["rate", "/admin/rate", "Contact rate"], ["playbook", "/admin/playbook", "Playbook"], ["msgstats", "/admin/msgstats", "Messages"], ["ads", "/admin/ads", "Google Ads upload"]].map(([k, h, l]) => `<a href="${h}" class="${on === k ? "on" : ""}">${l}</a>`).join("")}</div>`;
+const insightTabs = on => `<div class="itabs">${[["insights", "/admin/insights", "Overview"], ["meta", "/admin/meta", "Meta Ads"], ["upsells", "/admin/upsells", "Upsells"], ["dials", "/admin/dials", "Dials"], ["numbers", "/admin/numbers", "Number health"], ["speed", "/admin/speed", "Speed to lead"], ["rate", "/admin/rate", "Contact rate"], ["playbook", "/admin/playbook", "Playbook"], ["msgstats", "/admin/msgstats", "Messages"], ["ads", "/admin/ads", "Google Ads upload"]].map(([k, h, l]) => `<a href="${h}" class="${on === k ? "on" : ""}">${l}</a>`).join("")}</div>`;
 // rings the CRM on every owner page (not just the dialer): a bottom-right card with the caller's details, and a small in-call bar once you answer
 const PHONE_BOX = `<style>.pbx{position:fixed;right:18px;bottom:18px;z-index:200;width:min(340px,calc(100vw - 28px));background:#0d1116;color:var(--text,#e6edf3);border:1px solid var(--accent-line,#1f6b2f);border-radius:16px;padding:14px 16px;box-shadow:0 16px 50px rgba(0,0,0,.65),0 0 0 4px rgba(50,205,50,.12);font:14px system-ui,sans-serif}.pbx[hidden]{display:none}.pbx b.n{display:block;font-size:17px;line-height:1.2}.pbx .p{color:var(--mut,#8b98a5);font-size:13px;margin-top:2px}.pbx .c{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}.pbx .c i{font-style:normal;font-size:11.5px;background:var(--panel2,#151b23);border:1px solid var(--line,#243040);border-radius:999px;padding:2px 9px}.pbx .c i.h{color:var(--accent,#32cd32)}.pbx .q{margin-top:9px;font-size:12px;color:var(--mut,#8b98a5);line-height:1.4;max-height:9.5em;overflow:auto;display:flex;flex-direction:column;gap:6px}.pbx .q div{background:var(--panel2,#151b23);border:1px solid var(--line,#243040);border-radius:8px;padding:6px 9px}.pbx .q b{color:var(--accent,#32cd32);font-weight:600}.pbx .q:empty{display:none}.pbx .a{display:flex;gap:8px;margin-top:12px}.pbx button{flex:1;border:0;border-radius:999px;padding:10px 0;font:inherit;font-weight:700;cursor:pointer}.pbx .g{background:var(--accent,#32cd32);color:#04120a}.pbx .d{background:#2a1618;color:#ff8a8a}.pbx .m{background:var(--panel2,#151b23);color:var(--text,#e6edf3);border:1px solid var(--line,#243040)}.pbx .t{color:var(--accent,#32cd32);font-size:12px;font-weight:600;margin-top:2px}@media(max-width:820px){.pbx{bottom:calc(84px + env(safe-area-inset-bottom,0px))}}#pbf{position:fixed;top:0;bottom:0;left:228px;right:0;z-index:20;background:#07090c}#pbf[hidden]{display:none}#pbf iframe{width:100%;height:100%;border:0;background:#07090c;display:block}@media(max-width:1023px){#pbf{left:0;bottom:calc(58px + env(safe-area-inset-bottom,0px))}}</style>
 <div class="pbx" id="pbx" hidden><b class="n" id="pbn"></b><div class="p" id="pbp"></div><div class="t" id="pbt" hidden></div><div class="c" id="pbc"></div><div class="q" id="pbq"></div><div class="a" id="pba"></div></div>
@@ -1482,7 +1482,7 @@ function bnav(on, n = 0, owner = false) {
     phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg>',
   };
   const tab = (href, key, label, extra = "") => `<a href="${href}" class="${on === key ? "on" : ""}">${ic[key]}${label}${extra}</a>`;
-  const moreKeys = ["speed", "rate", "msgstats", "dials", "meta", "numbers", "insights", "calendar", "automations", "dialer"];
+  const moreKeys = ["speed", "rate", "msgstats", "upsells", "dials", "meta", "numbers", "insights", "calendar", "automations", "dialer"];
   const row = (href, key, label, svg) => `<a href="${href}" class="${on === key ? "on" : ""}">${svg}${label}</a>`;
   return `<nav class="bnav" aria-label="Sections">${tab("/admin/today", "today", "Today", badge(n))}${tab("/admin", "leads", "Leads")}${tab("/admin/pipeline", "pipeline", "Pipeline")}<a href="/admin/messages" class="${on === "messages" ? "on" : ""}">${ic.texts}Texts<i class="nb unr" hidden></i></a><button type="button" id="morebtn" class="${moreKeys.includes(on) ? "on" : ""}">${ic.more}More</button></nav>
 <div class="msheet" id="msheet"><div class="bd"></div><div class="sh"><div class="grab"></div>${row("/admin/dashboard", "dashboard", "Dashboard", ic.rate)}${row("/admin/dialer", "dialer", "Dial", ic.phone)}${row("/admin/calendar", "calendar", "Calendar", ic.calendar)}${row("/admin/automations", "automations", "Automations", ic.bolt)}${row("/admin/insights", "insights", "Reports", ic.insights)}${row("/admin/users", "users", "Logins", ic.out)}${row("/logout", "out", "Sign out", ic.out)}</div></div>
@@ -2537,6 +2537,122 @@ async function dialsData(env, from, to) {
       dist: [0, 1, 2, 3, 4, 5].map(n => cs.filter(x => n === 5 ? x.n >= 5 : x.n === n).length) };
   };
   return { success: true, from, to, days, prevFrom: R.pFrom, prevTo: R.pTo, cur: agg(from, to), prev: agg(R.pFrom, R.pTo), today: dials.filter(x => x.d === todayStr()).length };
+}
+// ---- Upsells report: what gets added on top of booked jobs, who sells it, and which marketing brings the biggest tickets
+async function upsellData(env, from, to) {
+  await ensureTable(env.DB);
+  const okd = x => /^\d{4}-\d{2}-\d{2}$/.test(String(x || ""));
+  to = okd(to) ? to : todayStr();
+  from = okd(from) ? from : addDays(to, -29);
+  if (from > to) from = to;
+  let days = Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
+  if (days > 366) { from = addDays(to, -365); days = 366; }
+  const pTo = addDays(from, -1), pFrom = addDays(pTo, -(days - 1));
+  const lo = etStartUtc(pFrom), mid = etStartUtc(from), hi = etStartUtc(addDays(to, 1));
+  const rows = ((await env.DB.prepare(`SELECT l.id, l.name, l.service, l.make, l.year, l.model, l.value, l.upsells, l.upsell_amts, l.utm_campaign, l.utm_medium, l.message, l.stage, l.appt_at,
+      COALESCE((SELECT MIN(g.at) FROM stage_log g WHERE g.lead_id = l.id AND g.to_stage IN ('booked','working','done')), l.stage_changed_at, l.created_at) AS booked_at
+    FROM leads l WHERE l.stage IN ('booked','working','done') AND l.type != 'newsletter' AND COALESCE(l.ip,'') != 'demo'`).all().catch(() => ({ results: [] }))).results || []);
+  const by = new Map(); // who last entered upsell dollars on each lead
+  for (const g of ((await env.DB.prepare("SELECT lead_id, by_user FROM stage_log WHERE reason LIKE 'Upsell revenue: %' ORDER BY id").all().catch(() => ({ results: [] }))).results || [])) by.set(g.lead_id, g.by_user || "");
+  const amtsOf = l => { try { const o = JSON.parse(l.upsell_amts || "{}") || {}; return o && typeof o === "object" ? o : {}; } catch (_) { return {}; } };
+  const keysOf = l => String(l.upsells || "").split(",").filter(k => UPSELL_KEYS.includes(k));
+  const one = l => { const a = amtsOf(l), up = Object.values(a).reduce((x, v) => x + (Number(v) || 0), 0); return { ...l, up, amts: a, keys: keysOf(l), job: Number(l.value) || 0 }; };
+  const all = rows.map(one).filter(l => l.booked_at >= lo && l.booked_at < hi);
+  const cur = all.filter(l => l.booked_at >= mid), prev = all.filter(l => l.booked_at < mid);
+  const sum = (a, f) => a.reduce((x, l) => x + f(l), 0), rt = (a, b, d = 1) => b ? Math.round(a / b * 10 ** d) / 10 ** d : null;
+  const agg = a => { const up = a.filter(l => l.up > 0); return { booked: a.length, upsold: up.length, upRev: sum(a, l => l.up), jobRev: sum(a, l => l.job), attach: rt(100 * up.length, a.length), avgUp: rt(sum(a, l => l.up), up.length, 0), avgUpJob: rt(sum(a, l => l.up), a.length, 0), avgJob: rt(sum(a, l => l.job), a.length, 0), avgTicket: rt(sum(a, l => l.job + l.up), a.length, 0), share: rt(100 * sum(a, l => l.up), sum(a, l => l.job + l.up)) }; };
+  const nm = k => (UPSELLS.find(u => u[0] === k) || [k, k])[1];
+  const types = UPSELL_KEYS.map(k => { const t = cur.filter(l => l.keys.includes(k)), priced = t.filter(l => (l.amts[k] || 0) > 0), rev = sum(priced, l => l.amts[k]); return { key: k, name: nm(k), sold: t.length, attach: rt(100 * t.length, cur.length), rev, avg: rt(rev, priced.length, 0), noAmt: t.length - priced.length }; }).filter(t => t.sold).sort((a, b) => b.rev - a.rev || b.sold - a.sold);
+  const offerOfMsg = m => { const r = /(?:^|·\s*)offer:\s*([^·\n]+)/i.exec(String(m || "")); return r ? r[1].trim() : ""; };
+  const group = (a, f, min = 1) => { const m = new Map(); for (const l of a) { const k = f(l) || "Not from ads / unknown"; (m.get(k) || m.set(k, []).get(k)).push(l); } return [...m].map(([name, g]) => ({ name, ...agg(g) })).filter(g => g.booked >= min).sort((x, y) => y.booked - x.booked).slice(0, 12); };
+  const campaigns = group(cur, l => l.utm_medium === "paid_social" || l.utm_medium === "cpc" ? (l.utm_campaign || "") : "");
+  const offers = group(cur, l => offerOfMsg(l.message));
+  const services = group(cur, l => l.service);
+  const makes = group(cur, l => l.make).slice(0, 8);
+  // weekly trend (weeks start Monday, Eastern)
+  const wk = l => { const d = new Date(Date.parse(new Date(Date.parse(String(l.booked_at).replace(" ", "T") + "Z")).toLocaleDateString("en-CA", { timeZone: TZ }) + "T12:00:00Z")); const back = (d.getUTCDay() + 6) % 7; return addDays(d.toISOString().slice(0, 10), -back); };
+  const wm = new Map(); for (const l of cur) { const k = wk(l); (wm.get(k) || wm.set(k, []).get(k)).push(l); }
+  const weeks = [...wm].sort().map(([k, g]) => ({ week: k, ...agg(g) }));
+  // who enters upsells
+  const reps = [...new Map(cur.filter(l => l.up > 0).map(l => [by.get(l.id) || "unknown", 0])).keys()].map(u => { const g = cur.filter(l => l.up > 0 && (by.get(l.id) || "unknown") === u); return { user: u, jobs: g.length, rev: sum(g, l => l.up), avg: rt(sum(g, l => l.up), g.length, 0) }; }).sort((a, b) => b.rev - a.rev);
+  // what is bought together
+  const pm = new Map(); for (const l of cur) { const k = l.keys; for (let i = 0; i < k.length; i++) for (let j = i + 1; j < k.length; j++) { const n = nm(k[i]) + " + " + nm(k[j]); pm.set(n, (pm.get(n) || 0) + 1); } }
+  const pairs = [...pm].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name, n]) => ({ name, n }));
+  // chances: jobs coming up with no upsell yet, and ticked upsells with no dollars entered
+  const d0 = todayStr(), d7 = addDays(d0, 7);
+  const upcoming = rows.map(one).filter(l => l.appt_at && String(l.appt_at).slice(0, 10) >= d0 && String(l.appt_at).slice(0, 10) <= d7 && !l.keys.length).sort((a, b) => String(a.appt_at).localeCompare(String(b.appt_at))).slice(0, 15).map(l => ({ id: l.id, name: l.name, service: l.service, appt: l.appt_at, job: l.job }));
+  const missing = cur.filter(l => l.keys.length && !l.up).slice(0, 15).map(l => ({ id: l.id, name: l.name, upsells: l.keys.map(nm).join(", ") }));
+  // plain-language takeaways
+  const c = agg(cur), notes = [];
+  if (!c.booked) notes.push("No booked jobs in this range yet.");
+  else {
+    if (c.attach != null) notes.push(`${c.attach}% of booked jobs (${c.upsold} of ${c.booked}) include an upsell. Each booked job brings in about ${money0(c.avgUpJob)} of extra revenue; when an upsell is sold it averages ${money0(c.avgUp)}.`);
+    if (types.length && types[0].rev) notes.push(`${types[0].name} is the top upsell by revenue (${money0(types[0].rev)} from ${types[0].sold} job${types[0].sold === 1 ? "" : "s"}${types[0].avg ? ", about " + money0(types[0].avg) + " each" : ""}).`);
+    const best = campaigns.filter(x => x.booked >= 3).sort((a, b) => b.avgTicket - a.avgTicket)[0], worst = campaigns.filter(x => x.booked >= 3).sort((a, b) => a.avgTicket - b.avgTicket)[0];
+    if (best && worst && best.name !== worst.name) notes.push(`Biggest average ticket (job + upsell): ${best.name} at ${money0(best.avgTicket)}, against ${money0(worst.avgTicket)} for ${worst.name}. Compare this with each campaign's cost per booking before moving ad budget.`);
+    const un = cur.filter(l => !l.up).length;
+    if (un) notes.push(`${un} booked job${un === 1 ? " has" : "s have"} no upsell dollars logged in this range. Either nothing was sold, or it has not been entered yet.`);
+    if (missing.length) notes.push(`${missing.length} job${missing.length === 1 ? " has" : "s have"} an upsell ticked but no dollar amount, so ${missing.length === 1 ? "it is" : "they are"} not counted in the revenue numbers.`);
+  }
+  return { from, to, days, prevFrom: pFrom, prevTo: pTo, cur: c, prev: agg(prev), types, campaigns, offers, services, makes, weeks, reps, pairs, upcoming, missing, notes };
+}
+const money0 = n => n == null ? "-" : "$" + Math.round(n).toLocaleString("en-US");
+async function upsellPage(env, user) {
+  await ensureTable(env.DB);
+  const tc = await todayCount(env);
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">${PWA_HEAD}<title>Upsells | Divine Detailers</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;background:var(--bg,#07090c);color:var(--text,#e8eaed)}
+header{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;justify-content:space-between;padding:16px 22px;border-bottom:1px solid #1b1f25}
+h1{font-size:19px;margin:0}h1 b{color:#32cd32}.navtabs{display:flex;gap:6px;flex-wrap:wrap}.navtabs a{color:#aab0b9;text-decoration:none;padding:8px 14px;border-radius:999px;border:1px solid #232932}
+${RPT_CSS}
+.tk{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}.tk li{background:#10141a;border:1px solid #1d2229;border-left:3px solid #32cd32;border-radius:10px;padding:10px 14px}
+${BNAV_CSS}
+@media(max-width:700px){header{padding:12px 14px}h1{font-size:17px}}
+</style></head><body>
+<header><h1>Divine Detailers <b>upsells</b></h1>${nav("upsells", tc, true)}</header>
+${bnav("upsells", tc, true)}
+${insightTabs("upsells")}
+<main>
+<div class="rb"><input type="date" id="f"><span class="note">to</span><input type="date" id="t"><button data-d="7">7 days</button><button data-d="30" class="on">30 days</button><button data-d="90">90 days</button></div>
+<p class="note" id="rn"></p>
+<div class="card"><h3>What this says</h3><ul class="tk" id="nt"></ul></div>
+<div class="g2"><div class="card"><h3>Upsells</h3><div class="kp" id="a"></div></div><div class="card"><h3>Ticket size</h3><div class="kp" id="b"></div></div></div>
+<h2>By week<small>extra revenue sold per week (bars) from jobs booked that week</small></h2><div class="ch" id="c1"></div>
+<h2>By upsell<small>how often each one is sold and what it brings in</small></h2><div class="card"><div class="tbw"><table id="ty"></table></div></div>
+<h2>By campaign<small>paid ads only: bigger tickets mean each booking is worth more than its job price</small></h2><div class="card"><div class="tbw"><table id="cm"></table></div></div>
+<div class="g2"><div><h2>By offer</h2><div class="card"><div class="tbw"><table id="of"></table></div></div></div><div><h2>By original service</h2><div class="card"><div class="tbw"><table id="sv"></table></div></div></div></div>
+<div class="g2"><div><h2>By vehicle make<small>top 8</small></h2><div class="card"><div class="tbw"><table id="mk"></table></div></div></div><div><h2>Bought together</h2><div class="card"><div class="tbw"><table id="pr"></table></div></div></div></div>
+<div class="g2"><div><h2>Who logs upsells</h2><div class="card"><div class="tbw"><table id="rp"></table></div></div></div><div><h2>Jobs this week with no upsell yet<small>pitch it before the appointment</small></h2><div class="card"><div class="tbw"><table id="up"></table></div></div></div></div>
+<h2>Needs a dollar amount<small>an upsell is ticked but no extra $ is entered</small></h2><div class="card"><div class="tbw"><table id="ms"></table></div></div>
+<p class="note">Counts jobs that reached Deposit collected, In shop or Done, by the day they were booked (Eastern). Upsell revenue is the extra dollars you enter on the lead (Lead details, Upsell), so the numbers are only as complete as what is entered. Avg ticket is the job value plus the upsell. Compared with the previous period of the same length.</p>
+</main>
+<script>
+${RPT_JS}
+const mn=n=>n==null?'-':money(n),pcs=n=>n==null?'-':n+'%';
+const row=(h,rs)=>rs.length?'<tr>'+h.map(x=>'<th>'+x+'</th>').join('')+'</tr>'+rs.join(''):'<tr><td class="empty">Nothing in this range yet.</td></tr>';
+const grp=g=>'<tr><td>'+$(g.name)+'</td><td>'+g.booked+'</td><td>'+pcs(g.attach)+'</td><td>'+mn(g.avgUp)+'</td><td>'+mn(g.avgJob)+'</td><td><b>'+mn(g.avgTicket)+'</b></td></tr>';
+const GH=['','Booked','Upsold','Avg upsell','Avg job','Avg ticket'];
+function draw(d){const c=d.cur,p=d.prev;document.getElementById('rn').textContent=d.from+' to '+d.to+' ('+d.days+' days), compared with '+d.prevFrom+' to '+d.prevTo+'.';
+  document.getElementById('nt').innerHTML=d.notes.map(n=>'<li>'+$(n)+'</li>').join('');
+  document.getElementById('a').innerHTML=kp('Booked jobs',c.booked,'',delta(c.booked,p.booked))+kp('With an upsell',c.upsold,pcs(c.attach),delta(c.attach||0,p.attach||0))+kp('Upsell revenue',mn(c.upRev),'',delta(c.upRev,p.upRev))+kp('Share of revenue',pcs(c.share),'',delta(c.share||0,p.share||0));
+  document.getElementById('b').innerHTML=kp('Avg upsell (per upsold job)',mn(c.avgUp),'',delta(c.avgUp||0,p.avgUp||0))+kp('Avg upsell per booked job',mn(c.avgUpJob),'',delta(c.avgUpJob||0,p.avgUpJob||0))+kp('Avg job',mn(c.avgJob),'',delta(c.avgJob||0,p.avgJob||0))+kp('Avg ticket (job + upsell)',mn(c.avgTicket),'',delta(c.avgTicket||0,p.avgTicket||0));
+  if(d.weeks.length)chart('c1',d.weeks.map(w=>w.week.slice(5)),[{n:'upsell revenue',v:d.weeks.map(w=>w.upRev),c:'#ffd66b'}],{unit:'$',min:100,legend:true});else document.getElementById('c1').innerHTML='<p class="empty">No booked jobs yet.</p>';
+  document.getElementById('ty').innerHTML=row(['Upsell','Sold','Of booked jobs','Revenue','Avg price','No $ entered'],d.types.map(t=>'<tr><td>'+$(t.name)+'</td><td>'+t.sold+'</td><td>'+pcs(t.attach)+'</td><td><b>'+mn(t.rev)+'</b></td><td>'+mn(t.avg)+'</td><td'+(t.noAmt?' class="warn"':'')+'>'+t.noAmt+'</td></tr>'));
+  document.getElementById('cm').innerHTML=row(GH.map((x,i)=>i?x:'Campaign'),d.campaigns.map(grp));
+  document.getElementById('of').innerHTML=row(GH.map((x,i)=>i?x:'Offer'),d.offers.map(grp));
+  document.getElementById('sv').innerHTML=row(GH.map((x,i)=>i?x:'Service'),d.services.map(grp));
+  document.getElementById('mk').innerHTML=row(GH.map((x,i)=>i?x:'Make'),d.makes.map(grp));
+  document.getElementById('pr').innerHTML=row(['Combination','Jobs'],d.pairs.map(x=>'<tr><td>'+$(x.name)+'</td><td>'+x.n+'</td></tr>'));
+  document.getElementById('rp').innerHTML=row(['Person','Upsold jobs','Upsell revenue','Avg'],d.reps.map(r=>'<tr><td style="text-transform:capitalize">'+$(r.user)+'</td><td>'+r.jobs+'</td><td>'+mn(r.rev)+'</td><td>'+mn(r.avg)+'</td></tr>'));
+  document.getElementById('up').innerHTML=row(['Lead','Service','Appointment','Job'],d.upcoming.map(l=>'<tr><td><a href="/admin/pipeline#id='+l.id+'">'+$(l.name)+'</a></td><td>'+$(l.service)+'</td><td>'+$(String(l.appt).replace('T',' ').slice(0,16))+'</td><td>'+mn(l.job)+'</td></tr>'));
+  document.getElementById('ms').innerHTML=row(['Lead','Upsells ticked'],d.missing.map(l=>'<tr><td><a href="/admin/pipeline#id='+l.id+'">'+$(l.name)+'</a></td><td>'+$(l.upsells)+'</td></tr>'))}
+async function load(){const r=await fetch('/admin/upsells/data?from='+F.value+'&to='+T.value);const j=await r.json();if(j.success){F.value=j.from;T.value=j.to;draw(j)}}
+const F=document.getElementById('f'),T=document.getElementById('t');
+function preset(n){const t=new Date();T.value=iso(t);F.value=iso(new Date(t.getTime()-(n-1)*864e5));document.querySelectorAll('.rb button').forEach(b=>b.classList.toggle('on',+b.dataset.d===n));load()}
+document.querySelectorAll('.rb button').forEach(b=>b.onclick=()=>preset(+b.dataset.d));[F,T].forEach(i=>i.onchange=()=>{document.querySelectorAll('.rb button').forEach(b=>b.classList.remove('on'));load()});
+preset(30);setInterval(()=>{if(!document.hidden)load()},120000);
+</script></body></html>`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex" } });
 }
 async function dialsPage(env, user) {
   await ensureTable(env.DB);
@@ -6229,6 +6345,7 @@ const WORKER = {
       if (p === "/today" || p === "/admin/today") return adminRoute("/admin/today", request, env);
       if (p === "/speed" || p === "/admin/speed") return adminRoute("/admin/speed", request, env);
       if (p === "/msgstats" || p === "/admin/msgstats") return adminRoute("/admin/msgstats", request, env);
+      if (p === "/upsells" || p === "/admin/upsells") return adminRoute("/admin/upsells", request, env);
       if (p === "/dials" || p === "/admin/dials") return adminRoute("/admin/dials", request, env);
       if (p === "/numbers" || p === "/admin/numbers") return adminRoute("/admin/numbers", request, env);
       if (p === "/meta" || p === "/admin/meta") return adminRoute("/admin/meta", request, env);
@@ -6253,7 +6370,7 @@ const WORKER = {
       if (p === "/pipeline" || p === "/admin/pipeline") return adminRoute("/admin/pipeline", request, env);
       if (p.startsWith("/admin/push/")) return adminRoute(p, request, env);
       if (p.startsWith("/send/")) return adminRoute("/admin/send/" + p.slice(6), request, env);
-      if (p === "/admin/stage" || p === "/admin/coach/ws" || p === "/admin/coach/status" || p === "/admin/coach/aitest" || p === "/admin/coach/turns" || p === "/admin/dialer/token" || p === "/admin/dialer/queue" || p === "/admin/dialer/from" || p === "/admin/dialer/lead" || p === "/admin/dialer/script" || p === "/admin/dialer/library" || p === "/admin/dialer/practice" || p === "/admin/dialer/offer" || p === "/admin/dialer/note" || p === "/admin/dialer/log" || p === "/admin/dialer/vmdrop" || p === "/admin/dialer/audio" || p === "/admin/dialer/audio/play" || p === "/admin/dialer/settings" || p === "/admin/automations/data" || p === "/admin/campaigns/data" || p === "/admin/campaigns/preview" || p === "/admin/campaigns/mark-meta" || p === "/admin/campaign" || p === "/admin/campaign/test" || p === "/admin/campaign/cancel" || p === "/admin/calendar/urable" || p === "/admin/calendar/find" || p === "/admin/automation" || p === "/admin/automation/toggle" || p === "/admin/automation/delete" || p === "/admin/threads" || p === "/admin/thread" || p === "/admin/msgstats/data" || p === "/admin/dials/data" || p === "/admin/users" || p === "/admin/dashboard/data" || p === "/admin/numbers/check" || p === "/admin/star" || p === "/admin/tags" || p === "/admin/note" || p === "/admin/markunread" || p === "/admin/snippets" || p === "/admin/snippets/render" || p === "/admin/unread" || p === "/admin/msg" || p === "/admin/book" || p === "/admin/leadinfo" || p === "/admin/lead" || p === "/admin/add" || p === "/admin/touch" || p === "/admin/appt" || p === "/admin/delete" || p === "/admin/queue" || p === "/admin/queue/start" || p === "/admin/queue/stop" || p === "/admin/dial" || p === "/admin/outcome" || p === "/admin/callrailtest" || p === "/admin/verifyshop" || p === "/admin/purge" || p === "/admin/calls" || p === "/admin/adspend" || p === "/admin/jobcost" || p === "/admin/demo" || p === "/admin/testalert") return adminRoute(p, request, env);
+      if (p === "/admin/stage" || p === "/admin/coach/ws" || p === "/admin/coach/status" || p === "/admin/coach/aitest" || p === "/admin/coach/turns" || p === "/admin/dialer/token" || p === "/admin/dialer/queue" || p === "/admin/dialer/from" || p === "/admin/dialer/lead" || p === "/admin/dialer/script" || p === "/admin/dialer/library" || p === "/admin/dialer/practice" || p === "/admin/dialer/offer" || p === "/admin/dialer/note" || p === "/admin/dialer/log" || p === "/admin/dialer/vmdrop" || p === "/admin/dialer/audio" || p === "/admin/dialer/audio/play" || p === "/admin/dialer/settings" || p === "/admin/automations/data" || p === "/admin/campaigns/data" || p === "/admin/campaigns/preview" || p === "/admin/campaigns/mark-meta" || p === "/admin/campaign" || p === "/admin/campaign/test" || p === "/admin/campaign/cancel" || p === "/admin/calendar/urable" || p === "/admin/calendar/find" || p === "/admin/automation" || p === "/admin/automation/toggle" || p === "/admin/automation/delete" || p === "/admin/threads" || p === "/admin/thread" || p === "/admin/msgstats/data" || p === "/admin/upsells/data" || p === "/admin/dials/data" || p === "/admin/users" || p === "/admin/dashboard/data" || p === "/admin/numbers/check" || p === "/admin/star" || p === "/admin/tags" || p === "/admin/note" || p === "/admin/markunread" || p === "/admin/snippets" || p === "/admin/snippets/render" || p === "/admin/unread" || p === "/admin/msg" || p === "/admin/book" || p === "/admin/leadinfo" || p === "/admin/lead" || p === "/admin/add" || p === "/admin/touch" || p === "/admin/appt" || p === "/admin/delete" || p === "/admin/queue" || p === "/admin/queue/start" || p === "/admin/queue/stop" || p === "/admin/dial" || p === "/admin/outcome" || p === "/admin/callrailtest" || p === "/admin/verifyshop" || p === "/admin/purge" || p === "/admin/calls" || p === "/admin/adspend" || p === "/admin/jobcost" || p === "/admin/demo" || p === "/admin/testalert") return adminRoute(p, request, env);
       if (p === "/leads.csv" || p === "/admin/leads.csv") return adminRoute("/admin/leads.csv", request, env);
       if (p === "/admin/contacted") return adminRoute("/admin/contacted", request, env);
       if (p === "/login" || p === "/logout") return loginRoute(p, request, env);
@@ -7049,7 +7166,7 @@ function permKeyFor(p) {
   if (p === "/admin/messages" || p === "/admin/threads" || p === "/admin/thread") return "messages";
   if (p === "/admin/calendar" || p === "/admin/calendar/urable" || p === "/admin/calendar/find") return "calendar";
   if (p === "/admin/dashboard" || p === "/admin/dashboard/data") return "dashboard";
-  if (["/admin/insights", "/admin/speed", "/admin/rate", "/admin/meta", "/admin/msgstats", "/admin/msgstats/data", "/admin/dials", "/admin/dials/data"].includes(p)) return "reports";
+  if (["/admin/insights", "/admin/speed", "/admin/rate", "/admin/meta", "/admin/msgstats", "/admin/msgstats/data", "/admin/upsells", "/admin/upsells/data", "/admin/dials", "/admin/dials/data"].includes(p)) return "reports";
   return null;
 }
 const permAllows = (perms, href) => { const path = String(href || "").split(/[?#]/)[0].replace(/\/+$/, "") || "/"; if (path === "/logout") return true; return [...perms].some(k => PERM_PATHS[k].includes(path)); };
@@ -7072,6 +7189,8 @@ async function ownerViews(p, request, env) {
   if (p === "/admin/scorecard") return json(await scorecard(env, days));
   if (p === "/admin/meta") return metaPage(env, OWNER);
   if (p === "/admin/msgstats") return msgStatsPage(env, OWNER);
+  if (p === "/admin/upsells") return upsellPage(env, OWNER);
+  if (p === "/admin/upsells/data") return json({ success: true, ...(await upsellData(env, u.searchParams.get("from"), u.searchParams.get("to"))) });
   if (p === "/admin/msgstats/data") return json({ success: true, ...(await msgStatsData(env, u.searchParams.get("from"), u.searchParams.get("to"))) });
   if (p === "/admin/dials") return dialsPage(env, OWNER);
   if (p === "/admin/dials/data") return json(await dialsData(env, u.searchParams.get("from"), u.searchParams.get("to")));
@@ -7249,6 +7368,8 @@ async function adminRouteCore(p, request, env, a0) {
   if (p === "/admin/dials") return a === OWNER ? dialsPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
   if (p === "/admin/meta") return a === OWNER ? metaPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
   if (p === "/admin/dials/data" && request.method === "GET") { if (a !== OWNER) return json({ success: false }, 403); const u = new URL(request.url); return json(await dialsData(env, u.searchParams.get("from"), u.searchParams.get("to"))); }
+  if (p === "/admin/upsells") return a === OWNER ? upsellPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
+  if (p === "/admin/upsells/data" && request.method === "GET") { if (a !== OWNER) return json({ success: false }, 403); const u = new URL(request.url); return json({ success: true, ...(await upsellData(env, u.searchParams.get("from"), u.searchParams.get("to"))) }); }
   if (p === "/admin/msgstats") return a === OWNER ? msgStatsPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
   if (p === "/admin/msgstats/data" && request.method === "GET") { if (a !== OWNER) return json({ success: false }, 403); const u = new URL(request.url); return json({ success: true, ...(await msgStatsData(env, u.searchParams.get("from"), u.searchParams.get("to"))) }); }
   if (p === "/admin/speed") return a === OWNER ? speedPage(env, a) : new Response(null, { status: 302, headers: { location: "/admin/today" } });
