@@ -223,6 +223,8 @@ async function ensureTableRun(db) {
   await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS dial_calls_sid ON dial_calls(call_sid) WHERE call_sid IS NOT NULL AND call_sid <> ''").run().catch(() => {});
   await db.prepare("ALTER TABLE messages ADD COLUMN from_num TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE messages ADD COLUMN err TEXT").run().catch(() => {});
+  await db.prepare("ALTER TABLE messages ADD COLUMN media TEXT NOT NULL DEFAULT ''").run().catch(() => {}); // JSON list of pictures on a text: {t: type, u: Twilio address} for ones they sent, {t, id} for ones we sent
+  await db.prepare("CREATE TABLE IF NOT EXISTS media_files (id TEXT PRIMARY KEY, type TEXT NOT NULL, data TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')))").run(); // pictures attached to texts we send (small, resized in the browser); the id is an unguessable address Twilio fetches
   await db.prepare("CREATE TABLE IF NOT EXISTS number_health (num TEXT PRIMARY KEY, level INTEGER NOT NULL DEFAULT 0, at TEXT)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS user_perms (username TEXT PRIMARY KEY, perms TEXT NOT NULL DEFAULT '[]')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS snippets (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
@@ -2018,14 +2020,18 @@ async function isOptedOut(env, phone) {
   return !!d && !!(await env.DB.prepare("SELECT 1 FROM sms_optout WHERE phone = ?").bind(d).first());
 }
 // send one text through Twilio and keep it in the lead's thread; calling or texting never moves the lead
-async function sendLeadText(env, lead, body, { user = "system", auto = false, label = "" } = {}) {
+async function sendLeadText(env, lead, body, { user = "system", auto = false, label = "", media = [] } = {}) {
   body = String(body || "").trim().slice(0, 1500);
-  if (!body) return { ok: false, message: "Write a message first." };
+  media = (Array.isArray(media) ? media : []).map(x => String(x || "").replace(/[^a-f0-9]/g, "")).filter(x => x.length === 24).slice(0, 3);
+  if (!body && !media.length) return { ok: false, message: "Write a message first." };
   if (!twilioOn(env)) return { ok: false, message: "Texting is not set up yet." };
   const to = e164(lead.phone);
   if (!to) return { ok: false, message: "This lead has no phone number." };
   if (await isOptedOut(env, lead.phone)) return { ok: false, message: "This person replied STOP. Do not text them.", optout: true };
-  const form = new URLSearchParams({ To: to, Body: body });
+  const form = new URLSearchParams({ To: to }); if (body) form.set("Body", body);
+  const mediaRows = [];
+  for (const id of media) { const f = await env.DB.prepare("SELECT type FROM media_files WHERE id = ?").bind(id).first(); if (f) { mediaRows.push({ t: f.type, id }); form.append("MediaUrl", `${env.PUBLIC_URL || "https://divinedetailers.com"}/m/${id}`); } }
+  if (media.length && !mediaRows.length) return { ok: false, message: "That picture is no longer available. Attach it again." };
   if (env.TWILIO_MESSAGING_SERVICE) form.set("MessagingServiceSid", env.TWILIO_MESSAGING_SERVICE); else form.set("From", env.TWILIO_FROM);
   // the CRM host only serves the dashboard, so Twilio reports delivery to the public site address
   form.set("StatusCallback", `${env.PUBLIC_URL || "https://divinedetailers.com"}/api/twilio/status`);
@@ -2036,9 +2042,9 @@ async function sendLeadText(env, lead, body, { user = "system", auto = false, la
     ok = r.ok && !!j.sid;
   } catch (e) { j = { message: "Could not reach Twilio." }; }
   const status = ok ? String(j.status || "queued") : "failed";
-  const reason = auto ? `Texted: ${label || "Auto text"} (auto)` : `Texted: Message: ${body.slice(0, 80)}`;
+  const reason = auto ? `Texted: ${label || "Auto text"} (auto)` : `Texted: Message: ${body ? body.slice(0, 80) : "[picture]"}`;
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO messages (lead_id, phone, direction, body, status, sid, by_user, auto, is_read, from_num, err) VALUES (?,?,?,?,?,?,?,?,1,?,?)").bind(lead.id, to, "out", body, status, ok ? j.sid : "", user, auto ? 1 : 0, normNum(env.TWILIO_FROM) || null, ok ? null : String(j.code || "").slice(0, 12) || null),
+    env.DB.prepare("INSERT INTO messages (lead_id, phone, direction, body, status, sid, by_user, auto, is_read, from_num, err, media) VALUES (?,?,?,?,?,?,?,?,1,?,?,?)").bind(lead.id, to, "out", body, status, ok ? j.sid : "", user, auto ? 1 : 0, normNum(env.TWILIO_FROM) || null, ok ? null : String(j.code || "").slice(0, 12) || null, mediaRows.length ? JSON.stringify(mediaRows) : ""),
     ...(ok ? [env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, ?, ? FROM leads WHERE id = ?").bind(reason, user, lead.id)] : []),
   ]);
   return ok ? { ok: true } : { ok: false, message: String(j.message || "Twilio refused the text.").slice(0, 200) };
@@ -2068,6 +2074,8 @@ async function handleTwilioSms(request, env) {
   if (!(await twilioSigOk(env, request, params))) return new Response("Forbidden", { status: 403 });
   await ensureTable(env.DB);
   const sid = String(params.MessageSid || params.SmsSid || ""), from = String(params.From || ""), body = String(params.Body || "").slice(0, 1500);
+  // pictures and other files they sent come as numbered address/type pairs; they are kept so the thread can show them
+  const inMedia = []; for (let i = 0, n = Math.min(Number(params.NumMedia) || 0, 10); i < n; i++) { const u = String(params["MediaUrl" + i] || ""); if (/^https:\/\//.test(u) || (env.TWILIO_API_BASE && u.startsWith(env.TWILIO_API_BASE))) inMedia.push({ t: String(params["MediaContentType" + i] || "").slice(0, 60), u }); }
   if (!from) return twiml();
   if (sid && await env.DB.prepare("SELECT 1 FROM messages WHERE sid = ?").bind(sid).first()) return twiml();
   const d = last10(from);
@@ -2077,7 +2085,7 @@ async function handleTwilioSms(request, env) {
     const ins = await env.DB.prepare("INSERT INTO leads (type,name,email,phone,service,make,year,model,message,utm_source,utm_medium,stage,value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind("manual", prettyPhone(from), "", from, "", "", "", "", "", "Text message", "manual", "new", 0).run();
     lead = { id: ins.meta && ins.meta.last_row_id, name: prettyPhone(from), phone: from }; fresh = true;
   }
-  await env.DB.prepare("INSERT INTO messages (lead_id, phone, direction, body, status, sid, by_user, auto, is_read) VALUES (?,?,?,?,?,?,?,?,0)").bind(lead.id, from, "in", body, "received", sid, "", 0).run();
+  await env.DB.prepare("INSERT INTO messages (lead_id, phone, direction, body, status, sid, by_user, auto, is_read, media) VALUES (?,?,?,?,?,?,?,?,0,?)").bind(lead.id, from, "in", body, "received", sid, "", 0, inMedia.length ? JSON.stringify(inMedia) : "").run();
   if (OPT_OUT_WORDS.test(body)) {
     await env.DB.batch([env.DB.prepare("INSERT OR IGNORE INTO sms_optout (phone) VALUES (?)").bind(d), env.DB.prepare("INSERT INTO stage_log (lead_id, from_stage, to_stage, reason, by_user) SELECT id, stage, stage, 'Replied STOP: no more texts', 'system' FROM leads WHERE id = ?").bind(lead.id)]);
     return twiml();
@@ -2086,7 +2094,7 @@ async function handleTwilioSms(request, env) {
   const first = String(lead.name || "").trim().split(/\s+/)[0] || prettyPhone(from);
   await sendPush(env, fresh
     ? { title: "New Lead Incoming", message: ["Text message", prettyPhone(from)].join(", "), click: env.CRM_HOST ? `https://${env.CRM_HOST}/messages#id=${lead.id}` : undefined }
-    : { title: `Text from ${first}`, message: body.slice(0, 120), click: env.CRM_HOST ? `https://${env.CRM_HOST}/messages#id=${lead.id}` : undefined, users: [OWNER] }).catch(() => {});
+    : { title: `Text from ${first}`, message: (body || (inMedia.length ? "Sent a picture" : "")).slice(0, 120), click: env.CRM_HOST ? `https://${env.CRM_HOST}/messages#id=${lead.id}` : undefined, users: [OWNER] }).catch(() => {});
   return twiml();
 }
 async function handleTwilioStatus(request, env) {
@@ -2098,6 +2106,41 @@ async function handleTwilioStatus(request, env) {
   return twiml();
 }
 const isoUtc = t => String(t || "").replace(" ", "T") + "Z";
+const mediaList = raw => { try { const a = JSON.parse(raw || "[]"); return Array.isArray(a) ? a : []; } catch (_) { return []; } };
+// a picture on a text: one we sent comes from our own storage, one they sent is fetched from Twilio with the account login (Twilio keeps it; the address is not public)
+async function serveMedia(env, msgId, i) {
+  await ensureTable(env.DB);
+  const row = await env.DB.prepare("SELECT media FROM messages WHERE id = ?").bind(msgId).first();
+  const e = row ? mediaList(row.media)[i] : null;
+  if (!e) return new Response("Not found", { status: 404 });
+  const hdr = { "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" };
+  if (e.id) return servePicture(env, e.id, hdr);
+  const base = new URL(env.TWILIO_API_BASE || "https://api.twilio.com"), u = new URL(String(e.u || ""));
+  if (u.protocol !== "https:" && u.origin !== base.origin) return new Response("Not found", { status: 404 });
+  if (u.hostname !== "api.twilio.com" && u.origin !== base.origin) return new Response("Not found", { status: 404 });
+  const r = await fetch(u.toString(), { headers: { authorization: "Basic " + btoa(`${env.TWILIO_SID}:${env.TWILIO_TOKEN}`) }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) return new Response("Picture unavailable", { status: 502 });
+  const type = String(r.headers.get("content-type") || e.t || "application/octet-stream");
+  // only pictures are shown in the page; anything else downloads
+  return new Response(r.body, { headers: { ...hdr, "content-type": type, ...(/^image\/(jpeg|png|gif|webp)/.test(type) ? {} : { "content-disposition": "attachment" }) } });
+}
+async function servePicture(env, id, hdr) {
+  await ensureTable(env.DB);
+  const f = /^[a-f0-9]{24}$/.test(id) ? await env.DB.prepare("SELECT type, data FROM media_files WHERE id = ?").bind(id).first() : null;
+  if (!f) return new Response("Not found", { status: 404 });
+  const bin = atob(f.data), bytes = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+  return new Response(bytes, { headers: { ...hdr, "content-type": f.type } });
+}
+async function uploadPicture(env, request) {
+  await ensureTable(env.DB);
+  const b = await request.json().catch(() => ({}));
+  const m = /^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(b.data || ""));
+  if (!m) return json({ success: false, message: "That file is not a picture we can send (use a JPG, PNG, GIF or WebP)." }, 400);
+  if (m[2].length > 1500000) return json({ success: false, message: "That picture is too large. Try a smaller one." }, 413);
+  const id = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, "0")).join("");
+  await env.DB.prepare("INSERT INTO media_files (id, type, data) VALUES (?,?,?)").bind(id, m[1], m[2]).run();
+  return json({ success: true, id, type: m[1] });
+}
 async function messageThreads(env, url) {
   await ensureTable(env.DB);
   const find = (url.searchParams.get("find") || "").trim().slice(0, 60);
@@ -2107,7 +2150,7 @@ async function messageThreads(env, url) {
     return json({ success: true, found: rs });
   }
   const rs = (await env.DB.prepare(`SELECT l.id, l.name, l.phone, l.service, l.stage, l.starred, l.tags, l.value,
-      (SELECT body FROM messages WHERE lead_id = l.id ORDER BY id DESC LIMIT 1) last_body,
+      (SELECT CASE WHEN body = '' AND COALESCE(media,'') != '' THEN '[Picture]' ELSE body END FROM messages WHERE lead_id = l.id ORDER BY id DESC LIMIT 1) last_body,
       (SELECT direction FROM messages WHERE lead_id = l.id ORDER BY id DESC LIMIT 1) last_dir,
       (SELECT at FROM messages WHERE lead_id = l.id ORDER BY id DESC LIMIT 1) last_at,
       ((SELECT COUNT(*) FROM messages WHERE lead_id = l.id AND direction = 'in' AND is_read = 0) + COALESCE(l.unread_flag, 0)) unread
@@ -2122,7 +2165,7 @@ async function messageThread(env, url, owner = false) {
   if (!lead) return json({ success: false }, 404);
   await env.DB.batch([env.DB.prepare("UPDATE messages SET is_read = 1 WHERE lead_id = ? AND direction = 'in' AND is_read = 0").bind(id), env.DB.prepare("UPDATE leads SET unread_flag = 0 WHERE id = ?").bind(id)]);
   const q = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).all().catch(() => ({ results: [] }))).results || [];
-  const ms = await q("SELECT id, direction, body, status, auto, by_user, at FROM messages WHERE lead_id = ? ORDER BY id DESC LIMIT 300", id);
+  const ms = await q("SELECT id, direction, body, status, auto, by_user, media, at FROM messages WHERE lead_id = ? ORDER BY id DESC LIMIT 300", id);
   // calls (dialer calls matched to their recording), notes, call results and stage moves share one timeline with the texts
   const calls = await q("SELECT call_sid, started_at, duration, by_user FROM dial_calls WHERE lead_id = ? ORDER BY id DESC LIMIT 60", id);
   const recs = await q("SELECT call_id, direction, url, duration, at FROM call_recordings WHERE lead_id = ? AND url != '' ORDER BY at DESC LIMIT 60", id);
@@ -2142,7 +2185,7 @@ async function messageThread(env, url, owner = false) {
     else if (g.to_stage !== g.from_stage) events.push({ kind: "stage", at: isoUtc(g.at), text: "Moved to " + stageName(g.to_stage), by: g.by_user || "" });
   }
   const notes = owner ? (await callNotes(env, id).catch(() => [])).filter(n => n.summary).slice(0, 3) : [];
-  return json({ success: true, lead: { ...lead, tags: String(lead.tags || "").split(",").filter(Boolean), stage_label: stageName(lead.stage), created_at: isoUtc(lead.created_at) }, on: twilioOn(env), optout: await isOptedOut(env, lead.phone), messages: ms.reverse().map(m => ({ ...m, at: isoUtc(m.at) })), events, notes });
+  return json({ success: true, lead: { ...lead, tags: String(lead.tags || "").split(",").filter(Boolean), stage_label: stageName(lead.stage), created_at: isoUtc(lead.created_at) }, on: twilioOn(env), optout: await isOptedOut(env, lead.phone), messages: ms.reverse().map(({ media, ...m }) => ({ ...m, media: mediaList(media).map(x => x.t || ""), at: isoUtc(m.at) })), events, notes });
 }
 async function messagesPage(env, user) {
   await ensureTable(env.DB);
@@ -2174,7 +2217,7 @@ h1{font-size:19px;margin:0}h1 b{color:#32cd32}.navtabs{display:flex;gap:6px;flex
 .ib{border:1px solid #232b34;background:#10151b;color:#cfd6de;text-decoration:none;border-radius:10px;padding:8px 12px;font:inherit;font-size:13.5px;font-weight:650;cursor:pointer;display:inline-flex;align-items:center;gap:6px}.ib:hover{border-color:#34404c;color:#fff}.ib.g{background:#32cd32;border-color:#32cd32;color:#04120a}.ib.on{color:#ffcc4d;border-color:#5a4a1f}
 .msgs{flex:1;min-height:0;overflow-y:auto;padding:16px 22px;display:flex;flex-direction:column;gap:7px;-webkit-overflow-scrolling:touch}
 .dv{align-self:center;margin:10px 0 4px;font-size:12px;color:#7c838d;background:#0f141a;border:1px solid #1b2128;border-radius:999px;padding:3px 14px}
-.m a{color:inherit;text-decoration:underline;text-underline-offset:2px;font-weight:600}.m{max-width:min(72%,560px);padding:9px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}.m.out{align-self:flex-end;background:#16452a;color:#eafbea;border-bottom-right-radius:5px}.m.in{align-self:flex-start;background:#18202a;border-bottom-left-radius:5px}
+.m .mi{display:block;max-width:100%;max-height:340px;border-radius:12px;margin-top:6px;background:#0b0f13}.m .mf{display:inline-block;margin-top:6px}.atp{display:flex;align-items:center;gap:10px;padding:8px 16px 0;background:#0b0f13}.atp img{width:56px;height:56px;object-fit:cover;border-radius:10px;border:1px solid #232b34}.atp button{background:none;border:1px solid #2a313a;color:#aab0b9;border-radius:999px;padding:4px 10px;cursor:pointer;font:inherit;font-size:13px}.atp[hidden]{display:none}.m a{color:inherit;text-decoration:underline;text-underline-offset:2px;font-weight:600}.m{max-width:min(72%,560px);padding:9px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}.m.out{align-self:flex-end;background:#16452a;color:#eafbea;border-bottom-right-radius:5px}.m.in{align-self:flex-start;background:#18202a;border-bottom-left-radius:5px}
 .mt{font-size:11.5px;color:#6f7782;margin:-3px 6px 3px}.mt.out{align-self:flex-end}.mt.in{align-self:flex-start}
 .cc{align-self:center;width:min(92%,520px);background:#0e151b;border:1px solid #1f2b35;border-radius:14px;padding:10px 14px;display:flex;flex-direction:column;gap:7px}.cc .h{display:flex;align-items:center;gap:9px;font-weight:650}.cc .h svg{width:18px;height:18px;stroke:#4fdc5a;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.cc small{color:#7c838d;font-weight:400}.cc audio{width:100%;height:36px;color-scheme:dark}
 .ev{align-self:center;font-size:12.5px;color:#9fe29f;background:#0d1c13;border:1px solid #1b3a26;border-radius:999px;padding:4px 13px;display:flex;gap:8px}.ev small{color:#6f7782}.ev.stage{color:#aab0b9;background:#10151b;border-color:#1f2830}
@@ -2235,10 +2278,11 @@ const day=d=>{const t=new Date(d),n=new Date(),a=new Date(t.getFullYear(),t.getM
 const hm=iso=>new Date(iso).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
 const mmss=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
 const PHONE='<svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg>';
+const mediaHtml=m=>(m.media||[]).map((t,i)=>{const u='/admin/mediaget?m='+m.id+'&i='+i;return /^image\\/(jpeg|png|gif|webp)/.test(t)?'<a href="'+u+'" target="_blank" rel="noopener"><img class="mi" loading="lazy" src="'+u+'" alt="Picture"></a>':'<a class="mf" href="'+u+'" target="_blank" rel="noopener">Attachment'+(t?' ('+$(t)+')':'')+'</a>'}).join('');
 const linkify=t=>$(t).replace(/(https?:\\/\\/[^\\s<]+)/g,(u)=>{let tail='';const mm=/[.,;:!?)\\]]+$/.exec(u);if(mm){tail=mm[0];u=u.slice(0,-tail.length)}return '<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+u+'</a>'+tail});
 function timeline(j){const items=j.messages.map(m=>({k:'m',at:m.at,m:m})).concat(j.events.map(e=>({k:e.kind,at:e.at,e:e})));items.sort((a,b)=>new Date(a.at)-new Date(b.at));
   let last='',h='';items.forEach(it=>{const dv=day(it.at);if(dv!==last){last=dv;h+='<div class="dv">'+$(dv)+'</div>'}
-    if(it.k==='m'){const m=it.m;h+='<div class="m '+m.direction+'">'+linkify(m.body)+'</div><div class="mt '+m.direction+'">'+hm(m.at)+(m.direction==='out'?(m.by_user&&!m.auto?' &middot; '+$(m.by_user):'')+(m.auto?' &middot; auto':'')+(m.status==='failed'||m.status==='undelivered'?' &middot; not delivered':m.status==='delivered'?' &middot; delivered':''):'')+'</div>'}
+    if(it.k==='m'){const m=it.m;h+='<div class="m '+m.direction+'">'+linkify(m.body)+mediaHtml(m)+'</div><div class="mt '+m.direction+'">'+hm(m.at)+(m.direction==='out'?(m.by_user&&!m.auto?' &middot; '+$(m.by_user):'')+(m.auto?' &middot; auto':'')+(m.status==='failed'||m.status==='undelivered'?' &middot; not delivered':m.status==='delivered'?' &middot; delivered':''):'')+'</div>'}
     else if(it.k==='call'){const e=it.e;h+='<div class="cc"><div class="h">'+PHONE+'<span>'+(e.dir==='in'?'Incoming call':'Call')+(e.dur?' &middot; '+mmss(e.dur):' &middot; not connected')+' <small>'+(e.by?$(e.by)+' &middot; ':'')+hm(e.at)+'</small></span></div>'+(e.url?'<audio controls preload="none" src="'+$(e.url)+'"></audio>':'')+'</div>'}
     else if(it.k==='result')h+='<div class="ev">Result: '+$(it.e.text)+' <small>'+hm(it.at)+'</small></div>';
     else if(it.k==='stage')h+='<div class="ev stage">'+$(it.e.text)+' <small>'+hm(it.at)+'</small></div>';
@@ -2280,8 +2324,8 @@ async function open(id,keep){try{const r=await fetch('/admin/thread?id='+id);if(
   pane.innerHTML='<div class="ph"><button class="bk" id="bk">Back</button><span class="av" style="width:40px;height:40px">'+$(ini(j.lead))+'</span><div class="t"><b>'+$(nm(j.lead))+'</b><span>'+$([j.lead.service,car].filter(Boolean).join(' · ')||j.lead.phone)+'</span></div><button type="button" class="ib'+(j.lead.starred?' on':'')+'" id="stb">'+(j.lead.starred?'&#9733; Starred':'&#9734; Star')+'</button><button type="button" class="ib" id="mub" title="Mark as unread and close">Mark unread</button><a class="ib g" href="'+((IS_OWNER&&!window.IS_MOBILE)?'/admin/dialer?lead='+j.lead.id:'tel:'+$(j.lead.phone||''))+'">Call</a><button type="button" class="ib" id="inb">Info</button></div>'
    +(!on?'<div class="warn">Texting is not set up yet. Add the Twilio keys in Cloudflare to send texts from here.</div>':'')+(j.optout?'<div class="warn">This person replied STOP. They cannot be texted.</div>':'')
    +'<div class="msgs" id="ms">'+timeline(j)+'</div><div class="err" id="er"></div>'
-   +'<div class="cmp"><div class="snp" id="snp" hidden></div><button type="button" class="ib" id="snb" title="Insert a saved text (or type / )">Snippets</button><textarea id="tx" rows="1" placeholder="'+(window.IS_MOBILE?'Type a message':'Type a message, or / for snippets')+'"'+(on&&!j.optout?'':' disabled')+'></textarea><button id="sd"'+(on&&!j.optout?'':' disabled')+'>Send</button></div>';
-  const ms=document.getElementById('ms');if(!keep||atEnd)ms.scrollTop=ms.scrollHeight;const tx=document.getElementById('tx');tx.value=draft;const grow=()=>{tx.style.height='auto';tx.style.height=Math.min(tx.scrollHeight+2,Math.max(120,innerHeight*.42))+'px'};tx.addEventListener('input',grow);tx.addEventListener('focus',grow);window.growTx=grow;grow();
+   +'<div class="atp" id="atp" hidden></div><div class="cmp"><div class="snp" id="snp" hidden></div><button type="button" class="ib" id="snb" title="Insert a saved text (or type / )">Snippets</button><button type="button" class="ib" id="atb" title="Attach a picture" aria-label="Attach a picture"'+(on&&!j.optout?'':' disabled')+'>&#128247;</button><input type="file" id="atf" accept="image/*" hidden><textarea id="tx" rows="1" placeholder="'+(window.IS_MOBILE?'Type a message':'Type a message, or / for snippets')+'"'+(on&&!j.optout?'':' disabled')+'></textarea><button id="sd"'+(on&&!j.optout?'':' disabled')+'>Send</button></div>';
+  const ms=document.getElementById('ms');if(!keep||atEnd)ms.scrollTop=ms.scrollHeight;const tx=document.getElementById('tx');tx.value=draft;const grow=()=>{tx.style.height='auto';tx.style.height=Math.min(tx.scrollHeight+2,Math.max(120,innerHeight*.42))+'px'};tx.addEventListener('input',grow);tx.addEventListener('focus',grow);window.growTx=grow;grow();atShow();
   document.getElementById('bk').onclick=()=>{app.classList.remove('open');cur=null;D=null;history.replaceState(null,'','#');loadList()};
   document.getElementById('stb').onclick=()=>toggleStar(j.lead.id,!D.lead.starred);
   document.getElementById('inb').onclick=()=>{showInfo=!showInfo;try{localStorage.setItem('mi',showInfo?'1':'0')}catch(_){}info.hidden=!showInfo;app.classList.toggle('noinfo',!showInfo)};
@@ -2290,10 +2334,16 @@ async function open(id,keep){try{const r=await fetch('/admin/thread?id='+id);if(
   document.getElementById('mub').onclick=async()=>{const id=cur.id;try{await fetch('/admin/markunread',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:id})})}catch(_){}cur=null;D=null;lastSig='';app.classList.remove('open');pane.innerHTML='<div class="empty" id="ph0">Marked unread. Pick a conversation.</div>';history.replaceState(null,'','#');info.hidden=true;loadList()};
   const ti=document.activeElement&&document.activeElement.id==='tin';if(!ti)drawInfo(j);
   app.classList.add('open');if(!keep)history.replaceState(null,'','#id='+id);loadList()}catch(_){}}
-async function send(){if(busy||!cur)return;const tx=document.getElementById('tx'),er=document.getElementById('er'),b=tx.value.trim();if(!b)return;busy=true;document.getElementById('sd').disabled=true;er.textContent='';
-  try{const r=await fetch('/admin/msg',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:cur.id,body:b})});const j=await r.json().catch(()=>({}));
+let PEND=null;
+function atShow(){const e=document.getElementById('atp');if(!e)return;if(!PEND||PEND.lead!==(cur&&cur.id)){e.hidden=true;e.innerHTML='';return}e.hidden=false;e.innerHTML='<img src="'+PEND.data+'" alt="Picture to send"><span class="note">Picture ready to send</span><button type="button" id="atx">Remove</button>'}
+function atPick(f){return new Promise(res=>{if(!f||!/^image\\//.test(f.type))return res(null);const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{let mx=1600,q=.82;const go=()=>{const k=Math.min(1,mx/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.width*k));c.height=Math.max(1,Math.round(im.height*k));const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);const d=c.toDataURL('image/jpeg',q);if(d.length>1400000&&mx>500){mx=Math.round(mx*.75);q=Math.max(.55,q-.08);return go()}return d};res(go())};im.onerror=()=>res(null);im.src=r.result};r.onerror=()=>res(null);r.readAsDataURL(f)})}
+document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('#atb')){const f=document.getElementById('atf');if(f)f.click()}else if(e.target.id==='atx'){PEND=null;atShow()}});
+document.addEventListener('change',async e=>{if(!e.target||e.target.id!=='atf'||!cur)return;const f=e.target.files&&e.target.files[0];e.target.value='';const er=document.getElementById('er');const d=await atPick(f);if(!d||d.length>1500000){if(er)er.textContent='That picture could not be used. Try another one.';return}if(er)er.textContent='';PEND={data:d,lead:cur.id};atShow()});
+async function send(){if(busy||!cur)return;const tx=document.getElementById('tx'),er=document.getElementById('er'),b=tx.value.trim(),pic=PEND&&PEND.lead===cur.id?PEND:null;if(!b&&!pic)return;busy=true;document.getElementById('sd').disabled=true;er.textContent='';
+  try{let media=[];if(pic){const u=await (await fetch('/admin/media/upload',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({data:pic.data})})).json().catch(()=>({}));if(!u.success){er.textContent=u.message||'Could not upload the picture.';busy=false;document.getElementById('sd').disabled=false;return}media=[u.id]}
+    const r=await fetch('/admin/msg',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:cur.id,body:b,media:media})});const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.success){er.textContent=j.message||'Could not send. Try again.';busy=false;document.getElementById('sd').disabled=false;return}
-    tx.value='';busy=false;lastSig='';await open(cur.id,false)}catch(_){er.textContent='No connection. Try again.';busy=false;document.getElementById('sd').disabled=false}}
+    tx.value='';PEND=null;busy=false;lastSig='';await open(cur.id,false)}catch(_){er.textContent='No connection. Try again.';busy=false;document.getElementById('sd').disabled=false}}
 tl.addEventListener('click',e=>{const s=e.target.closest('[data-star]');if(s){e.stopPropagation();const id=+s.dataset.star,t=TH.find(x=>x.id===id);toggleStar(id,!(t&&t.starred));return}const b=e.target.closest('.th,.fd');if(b)open(+b.dataset.id)});
 tl.addEventListener('keydown',e=>{if(e.key==='Enter'){const b=e.target.closest('.th,.fd');if(b)open(+b.dataset.id)}});
 let qt;q.addEventListener('input',()=>{clearTimeout(qt);const v=q.value.trim();if(!v){loadList();return}qt=setTimeout(async()=>{try{const r=await fetch('/admin/threads?find='+encodeURIComponent(v));const j=await r.json();tl.innerHTML=(j.found&&j.found.length?j.found.map(l=>'<div class="th fd" data-id="'+l.id+'" role="button" tabindex="0"><span class="av">'+$(ini(l))+'</span><span class="nm"><span>'+$(nm(l))+'</span></span><span class="tm"></span><span class="sn">'+$([l.phone,l.service].filter(Boolean).join(' · '))+'</span></div>').join(''):'<div class="empty">No lead found.</div>')}catch(_){}},250)});
@@ -6349,6 +6399,8 @@ const WORKER = {
 
     // Twilio domain verification: the file has to answer at exactly this address (the static site would redirect a .html name)
     if (p === "/6b27245cfce7349ca55c00a5acb5d511.html") return new Response("twilio-domain-verification=6b27245cfce7349ca55c00a5acb5d511", { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+    // pictures attached to our texts: Twilio fetches them here, so the address is public, and it can not be guessed (24 random characters)
+    if (/^\/m\/[a-f0-9]{24}$/.test(p) && env.DB) return servePicture(env, p.slice(3), { "cache-control": "public, max-age=31536000, immutable", "x-robots-tag": "noindex", "x-content-type-options": "nosniff" });
     // /review forwards to the Google review page (set GOOGLE_REVIEW_URL); texts link to this address on our own domain
     if (p === "/review" && env.GOOGLE_REVIEW_URL) return new Response(null, { status: 302, headers: { location: env.GOOGLE_REVIEW_URL, "cache-control": "no-store", "x-robots-tag": "noindex" } });
     if (p === "/sw.js") return new Response(SW_JS, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache", "service-worker-allowed": "/" } });
@@ -6391,7 +6443,7 @@ const WORKER = {
       if (p === "/pipeline" || p === "/admin/pipeline") return adminRoute("/admin/pipeline", request, env);
       if (p.startsWith("/admin/push/")) return adminRoute(p, request, env);
       if (p.startsWith("/send/")) return adminRoute("/admin/send/" + p.slice(6), request, env);
-      if (p === "/admin/stage" || p === "/admin/coach/ws" || p === "/admin/coach/status" || p === "/admin/coach/aitest" || p === "/admin/coach/turns" || p === "/admin/dialer/token" || p === "/admin/dialer/queue" || p === "/admin/dialer/from" || p === "/admin/dialer/lead" || p === "/admin/dialer/script" || p === "/admin/dialer/library" || p === "/admin/dialer/practice" || p === "/admin/dialer/offer" || p === "/admin/dialer/note" || p === "/admin/dialer/log" || p === "/admin/dialer/vmdrop" || p === "/admin/dialer/audio" || p === "/admin/dialer/audio/play" || p === "/admin/dialer/settings" || p === "/admin/automations/data" || p === "/admin/campaigns/data" || p === "/admin/campaigns/preview" || p === "/admin/campaigns/mark-meta" || p === "/admin/campaign" || p === "/admin/campaign/test" || p === "/admin/campaign/cancel" || p === "/admin/calendar/urable" || p === "/admin/calendar/find" || p === "/admin/automation" || p === "/admin/automation/toggle" || p === "/admin/automation/delete" || p === "/admin/threads" || p === "/admin/thread" || p === "/admin/msgstats/data" || p === "/admin/upsells/data" || p === "/admin/dials/data" || p === "/admin/users" || p === "/admin/dashboard/data" || p === "/admin/numbers/check" || p === "/admin/star" || p === "/admin/tags" || p === "/admin/note" || p === "/admin/markunread" || p === "/admin/snippets" || p === "/admin/snippets/render" || p === "/admin/unread" || p === "/admin/msg" || p === "/admin/book" || p === "/admin/leadinfo" || p === "/admin/lead" || p === "/admin/add" || p === "/admin/touch" || p === "/admin/appt" || p === "/admin/delete" || p === "/admin/queue" || p === "/admin/queue/start" || p === "/admin/queue/stop" || p === "/admin/dial" || p === "/admin/outcome" || p === "/admin/callrailtest" || p === "/admin/verifyshop" || p === "/admin/purge" || p === "/admin/calls" || p === "/admin/adspend" || p === "/admin/jobcost" || p === "/admin/demo" || p === "/admin/testalert") return adminRoute(p, request, env);
+      if (p === "/admin/stage" || p === "/admin/coach/ws" || p === "/admin/coach/status" || p === "/admin/coach/aitest" || p === "/admin/coach/turns" || p === "/admin/dialer/token" || p === "/admin/dialer/queue" || p === "/admin/dialer/from" || p === "/admin/dialer/lead" || p === "/admin/dialer/script" || p === "/admin/dialer/library" || p === "/admin/dialer/practice" || p === "/admin/dialer/offer" || p === "/admin/dialer/note" || p === "/admin/dialer/log" || p === "/admin/dialer/vmdrop" || p === "/admin/dialer/audio" || p === "/admin/dialer/audio/play" || p === "/admin/dialer/settings" || p === "/admin/automations/data" || p === "/admin/campaigns/data" || p === "/admin/campaigns/preview" || p === "/admin/campaigns/mark-meta" || p === "/admin/campaign" || p === "/admin/campaign/test" || p === "/admin/campaign/cancel" || p === "/admin/calendar/urable" || p === "/admin/calendar/find" || p === "/admin/automation" || p === "/admin/automation/toggle" || p === "/admin/automation/delete" || p === "/admin/threads" || p === "/admin/thread" || p === "/admin/media/upload" || p === "/admin/mediaget" || p === "/admin/msgstats/data" || p === "/admin/upsells/data" || p === "/admin/dials/data" || p === "/admin/users" || p === "/admin/dashboard/data" || p === "/admin/numbers/check" || p === "/admin/star" || p === "/admin/tags" || p === "/admin/note" || p === "/admin/markunread" || p === "/admin/snippets" || p === "/admin/snippets/render" || p === "/admin/unread" || p === "/admin/msg" || p === "/admin/book" || p === "/admin/leadinfo" || p === "/admin/lead" || p === "/admin/add" || p === "/admin/touch" || p === "/admin/appt" || p === "/admin/delete" || p === "/admin/queue" || p === "/admin/queue/start" || p === "/admin/queue/stop" || p === "/admin/dial" || p === "/admin/outcome" || p === "/admin/callrailtest" || p === "/admin/verifyshop" || p === "/admin/purge" || p === "/admin/calls" || p === "/admin/adspend" || p === "/admin/jobcost" || p === "/admin/demo" || p === "/admin/testalert") return adminRoute(p, request, env);
       if (p === "/leads.csv" || p === "/admin/leads.csv") return adminRoute("/admin/leads.csv", request, env);
       if (p === "/admin/contacted") return adminRoute("/admin/contacted", request, env);
       if (p === "/login" || p === "/logout") return loginRoute(p, request, env);
@@ -7184,7 +7236,7 @@ function permKeyFor(p) {
   if (p === "/admin" || p === "/admin/leads.csv") return "leads";
   if (p === "/admin/pipeline") return "pipeline";
   if (p === "/admin/today") return "today";
-  if (p === "/admin/messages" || p === "/admin/threads" || p === "/admin/thread") return "messages";
+  if (p === "/admin/messages" || p === "/admin/threads" || p === "/admin/thread" || p === "/admin/mediaget" || p === "/admin/media/upload") return "messages";
   if (p === "/admin/calendar" || p === "/admin/calendar/urable" || p === "/admin/calendar/find") return "calendar";
   if (p === "/admin/dashboard" || p === "/admin/dashboard/data") return "dashboard";
   if (["/admin/insights", "/admin/speed", "/admin/rate", "/admin/meta", "/admin/msgstats", "/admin/msgstats/data", "/admin/upsells", "/admin/upsells/data", "/admin/dials", "/admin/dials/data"].includes(p)) return "reports";
@@ -7528,12 +7580,14 @@ async function adminRouteCore(p, request, env, a0) {
     const abs = when(new Date().toISOString().slice(0, 19).replace("T", " ")).abs;
     return json({ success: true, stage, followup: "", follow_up_date: cur.follow_up_date || "", log: [{ from_stage: cur.stage, to_stage: stage, reason: clean(b.label, 120), at: abs }] });
   }
+  if (p === "/admin/media/upload" && request.method === "POST") return uploadPicture(env, request);
+  if (p === "/admin/mediaget" && request.method === "GET") { const u = new URL(request.url); return serveMedia(env, Number(u.searchParams.get("m")), Number(u.searchParams.get("i")) || 0); }
   if (p === "/admin/msg" && request.method === "POST") {
     const b = await request.json().catch(() => ({}));
     if (!Number.isInteger(b.id)) return json({ success: false }, 400);
     const lead = await env.DB.prepare("SELECT id, phone FROM leads WHERE id = ?").bind(b.id).first();
     if (!lead) return json({ success: false }, 404);
-    const res = await sendLeadText(env, lead, b.body, { user });
+    const res = await sendLeadText(env, lead, b.body, { user, media: b.media });
     return json({ success: res.ok, message: res.message || "" }, res.ok ? 200 : 422);
   }
   if (p === "/admin/leadinfo" && request.method === "GET") {
