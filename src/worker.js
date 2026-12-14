@@ -3750,7 +3750,8 @@ async function saveCampaign(env, b) {
   if (id) { const cur = await env.DB.prepare("SELECT status FROM campaigns WHERE id = ?").bind(id).first(); if (!cur) id = null; else if (!["draft", "scheduled"].includes(cur.status)) return json({ success: false, message: "This campaign already started, so it can't be edited." }, 400); }
   if (b.mode === "now" || b.mode === "schedule") {
     if (!autoMode(env)) return json({ success: false, message: "Texting isn't switched on yet (Twilio keys and TEXT_AUTO), so a campaign can't be sent." }, 400);
-    if (!(await campaignAudience(env, audience, 1)).length) return json({ success: false, message: "Nobody matches that group." }, 400);
+    // the whole group is checked, because opted-out and bad numbers are dropped after the lookup (checking only the first lead said "nobody" when that one lead had texted STOP)
+    if (!(await campaignAudience(env, audience)).length) return json({ success: false, message: "Nobody matches that group." }, 400);
     if (b.mode === "now") status = "sending";
     else { const at = etLocalToUtc(b.send_at); if (!at || at.getTime() < Date.now() - 60000) return json({ success: false, message: "Pick a date and time in the future." }, 400); status = "scheduled"; sendAt = sqlUtc(at); }
   }

@@ -63,6 +63,11 @@ eq("an older saved campaign listing an open stage still means open leads of any 
 eq("age groups and stages combine", await count(["d1", "booked"]), 4);
 // a blast drips: one batch, then a wait before the next
 run(Array.from({ length: 25 }, (_, i) => `INSERT INTO leads (id,type,name,phone,service,stage,value,created_at,sms_consent) VALUES (${600 + i},'quote','Drip ${i}','30555006${String(i).padStart(2, "0")}','Window Tint','contacted',400,datetime('now','-20 days'),0)`));
+// regression: when the first lead in a group had texted STOP, "Send now" said "Nobody matches that group" although others matched
+run([`INSERT OR IGNORE INTO sms_optout (phone) VALUES ('3055500504')`]);
+const sch = await (await fetch(`http://localhost:${PORT}/admin/campaign`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Opt-out first", body: "Hi {first}, promo", audience: { stages: ["d7"] }, mode: "schedule", send_at: "2099-01-01T10:00", batch: 10, gap_min: 15 }) })).json();
+eq("a group still sends when its first lead has opted out", [sch.success, sch.status], [true, "scheduled"]);
+run([`DELETE FROM campaigns WHERE name = 'Opt-out first'`, `DELETE FROM sms_optout WHERE phone = '3055500504'`]);
 const sv = await (await fetch(`http://localhost:${PORT}/admin/campaign`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Drip test", body: "Hi {first}, test promo", audience: { stages: ["d7"] }, mode: "now", batch: 10, gap_min: 15 }) })).json();
 eq("a campaign saves with its batch size and wait", [sv.success, sv.status], [true, "sending"]);
 const sent = () => run([`SELECT COUNT(*) FROM campaign_sends`])[0][0][0];
